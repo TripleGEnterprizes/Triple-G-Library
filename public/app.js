@@ -1,5 +1,6 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText } from './chapters.js';
+import { recognise, forget } from './ocr.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
@@ -42,31 +43,63 @@ function draw() {
 }
 
 // ---- Import ----
-let imported;
+let imported, job;
 function chapterRow(c) {
-  const li = el('li', {},
-    el('input', { type: 'text', value: c.title, ariaLabel: 'Chapter title', required: true }),
-    el('input', { type: 'number', value: c.start + 1, min: 1, max: imported.pages.length, ariaLabel: 'Start page', required: true }));
-  li.append(el('button', { type: 'button', textContent: '✕', ariaLabel: 'Remove chapter', onclick: () => li.remove() }));
+  const preview = el('div', { className: 'preview', hidden: true });
+  const start = el('input', { type: 'number', value: c.start + 1, min: 1, max: imported.pages.length, ariaLabel: 'Start page', required: true });
+  const li = el('li', {}, el('input', { type: 'text', value: c.title, ariaLabel: 'Chapter title', required: true }), start);
+  li.append(
+    el('button', { type: 'button', textContent: 'Preview', onclick: () => {
+      if (!(preview.hidden = !preview.hidden)) {
+        const i = Math.min(imported.pages.length - 1, Math.max(0, start.valueAsNumber - 1 || 0));
+        const one = { start: i, end: i };
+        preview.replaceChildren(
+          el('strong', { textContent: `Main text, page ${i + 1}` }), el('p', { textContent: chapterText(imported.pages, one).slice(0, 700) || '(none)' }),
+          el('strong', { textContent: 'Side notes on this page' }), el('p', { textContent: chapterText(imported.side, one).slice(0, 700) || '(none)' }));
+      }
+    } }),
+    el('button', { type: 'button', textContent: '✕', ariaLabel: 'Remove chapter', onclick: () => li.remove() }), preview);
   return li;
 }
+const duration = s => s == null ? '' : s < 90 ? 'about a minute left' : `about ${Math.round(s / 60)} minutes left`;
 $('#file').onchange = run(async () => {
   const file = $('#file').files[0]; if (!file) return;
+  job?.abort(); const mine = job = new AbortController();
   $('#review').hidden = true; imported = null;
   if (file.size > 95 * 1024 * 1024) return say('PDF must be under 95 MB.');
   $('#bar').hidden = false; say('Reading the PDF…');
-  const pdf = await readPdf(file, v => { $('#bar').value = v; });
-  const pages = cleanPages(pdf.pages);
-  const withText = pdf.pages.filter(l => l.join('').length >= 50).length;
-  if (withText < pages.length * 0.5) { $('#bar').hidden = true; return say(`Readable text was found on only ${withText} of ${pages.length} pages. This is probably a scanned PDF, which is not supported yet.`); }
-  const hash = pdf.hash;
-  const { chapters, method } = detectChapters(pages, pdf.outline);
-  imported = { file, pages, hash };
-  $('#title').value = pdf.title || file.name.replace(/\.pdf$/i, ''); $('#author').value = pdf.author || '';
-  $('#found').textContent = method === 'none' ? 'No chapters found automatically' : `${chapters.length} sections found (from ${method})`;
-  $('#chapters').replaceChildren(...chapters.map(chapterRow));
-  $('#review').hidden = false; $('#bar').hidden = true; say('');
+  let pdf;
+  try {
+    pdf = await readPdf(file, v => { $('#bar').value = v; });
+    let raw = pdf.pages, side = raw.map(() => []), all = raw;
+    const scanned = raw.filter(l => l.join('').length >= 50).length < raw.length * 0.5;
+    if (scanned) {
+      $('#file').disabled = true; $('#cancel').hidden = false; $('#bar').value = 0;
+      say('Scanned book: preparing text recognition…');
+      const result = await recognise(pdf.doc, pdf.hash, { signal: mine.signal, onProgress: p => {
+        $('#bar').value = p.done / p.total;
+        say(`Scanned book: read ${p.done} of ${p.total} pages. ${duration(p.secondsLeft)} Keep this page open.`);
+      } });
+      raw = result.map(r => r.main); side = result.map(r => r.side); all = result.map(r => r.all);
+    }
+    const pages = cleanPages(raw);
+    if (!pages.flat().join('').trim()) return say('No readable text was found in this PDF.');
+    const { chapters, method } = detectChapters(pages, pdf.outline, all);
+    imported = { file, pages, side, hash: pdf.hash };
+    $('#title').value = pdf.title || file.name.replace(/\.pdf$/i, ''); $('#author').value = pdf.author || '';
+    $('#found').textContent = method === 'none' ? 'No chapters found automatically' : `${chapters.length} sections found (from ${method})`;
+    $('#chapters').replaceChildren(...chapters.map(chapterRow));
+    $('#review').hidden = false; say('');
+  } catch (e) {
+    if (!mine.signal.aborted) throw e;
+    say('Stopped. Choose the same PDF again to continue where you left off.');
+  } finally {
+    await pdf?.close();
+    if (job === mine) { $('#bar').hidden = true; $('#cancel').hidden = true; $('#file').disabled = false; $('#file').value = ''; }
+  }
 });
+$('#cancel').onclick = () => { job?.abort(); say('Stopping after the current page…'); };
+addEventListener('beforeunload', e => { if (!$('#cancel').hidden) e.preventDefault(); });
 $('#addch').onclick = () => $('#chapters').append(chapterRow({ title: 'New chapter', start: 0 }));
 $('#review').onsubmit = async ev => {
   ev.preventDefault();
@@ -74,7 +107,7 @@ $('#review').onsubmit = async ev => {
   if (!rows.length || rows.some((r, i) => i && r.start === rows[i - 1].start)) return say('Each chapter needs its own start page.');
   rows[0].start = 0; // nothing before the first chapter gets dropped
   const list = rows.map((r, i) => ({ ...r, end: (rows[i + 1]?.start ?? imported.pages.length) - 1 }))
-    .map(c => ({ ...c, text: chapterText(imported.pages, c) })).filter(c => c.text);
+    .map(c => ({ ...c, text: chapterText(imported.pages, c), side: chapterText(imported.side, c) })).filter(c => c.text);
   const button = ev.submitter; button.disabled = true; $('#bar').hidden = false; $('#bar').value = 0;
   try {
     say('Uploading the PDF…');
@@ -82,17 +115,19 @@ $('#review').onsubmit = async ev => {
     await api(`books/${id}/pdf`, { method: 'PUT', raw: imported.file });
     for (const [i, c] of list.entries()) {
       say(`Saving chapter ${i + 1} of ${list.length}…`);
-      await api(`books/${id}/chapters/${i}`, { method: 'PUT', body: { title: c.title, text: c.text, startPage: c.start + 1, endPage: c.end + 1 } });
+      await api(`books/${id}/chapters/${i}`, { method: 'PUT', body: { title: c.title, text: c.text, side: c.side, startPage: c.start + 1, endPage: c.end + 1 } });
       $('#bar').value = (i + 1) / list.length;
     }
     await api(`books/${id}/finish`, { method: 'POST', body: { count: list.length } });
-    $('#review').hidden = true; $('#file').value = ''; await open('mine'); say('Book saved.');
+    await forget(imported.hash);
+    $('#review').hidden = true; await open('mine'); say('Book saved.');
   } catch (e) { say(e.message + ' Press save to try again.'); }
   finally { button.disabled = false; $('#bar').hidden = true; }
 };
 
 // ---- Reader and progress ----
 let current, timer, ready = false;
+const sidePref = () => { try { return localStorage.getItem('sidenotes') === 'end'; } catch { return false; } };
 const key = () => `progress:${clerk.user.id}`;
 const queue = () => { try { return JSON.parse(localStorage.getItem(key())) || {}; } catch { return {}; } };
 const store = q => { try { localStorage.setItem(key(), JSON.stringify(q)); } catch {} };
@@ -112,8 +147,10 @@ function remember() {
 }
 async function loadChapter(i, position = 0) {
   ready = false; $('#chapter').value = i; $('#text').textContent = 'Loading…';
-  const { text } = await api(`books/${current.id}/chapters/${i}`);
+  const { text, side } = await api(`books/${current.id}/chapters/${i}`);
   if (Number($('#chapter').value) !== i) return;
+  $('#sidetext').textContent = side || ''; $('#sidepick').hidden = !side;
+  $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   scrollTo(0, position * (document.documentElement.scrollHeight - innerHeight)); ready = true; remember();
 }
@@ -127,6 +164,11 @@ async function read(id) {
   const p = local && (!saved || local.at > saved.updated_at) ? local : saved && { chapter: saved.chapter_idx, position: saved.position };
   await loadChapter(p?.chapter ?? 0, p?.position ?? 0);
 }
+$('#sidemode').onchange = () => {
+  const on = $('#sidemode').value === 'end';
+  try { localStorage.setItem('sidenotes', on ? 'end' : 'off'); } catch {}
+  $('#sidenotes').hidden = !on || !$('#sidetext').textContent;
+};
 $('#chapter').onchange = run(() => loadChapter(Number($('#chapter').value)));
 $('#next').onclick = run(() => loadChapter(Number($('#chapter').value) + 1));
 $('#back').onclick = run(() => { remember(); ready = false; return open(tab); });

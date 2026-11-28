@@ -18,11 +18,12 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u2', 'GET', `books/${id}`)).status, 404);
     assert.equal((await call('u1', 'PUT', `books/${id}/pdf`, '%PDF', { 'content-length': '4' })).status, 200);
     assert.equal((await call('u1', 'POST', `books/${id}/finish`, { count: 1 })).status, 400);
-    assert.equal((await call('u1', 'PUT', `books/${id}/chapters/0`, { title: 'One', text: 'Hello' })).status, 200);
+    assert.equal((await call('u1', 'PUT', `books/${id}/chapters/0`, { title: 'One', text: 'Hello', side: 'Quote' })).status, 200);
     assert.equal((await call('u1', 'POST', `books/${id}/finish`, { count: 1 })).status, 200);
     assert.equal((await call('u2', 'GET', 'books?scope=all')).books.length, 1);
     assert.equal((await call('u2', 'GET', 'books?scope=mine')).books.length, 0);
-    assert.equal((await call('u2', 'GET', `books/${id}/chapters/0`)).text, 'Hello');
+    const got = await call('u2', 'GET', `books/${id}/chapters/0`);
+    assert.deepEqual([got.text, got.side], ['Hello', 'Quote']);
     assert.equal((await call('u2', 'POST', 'books', { title: 'T', fileHash: hash })).status, 409);
     assert.equal((await call('u2', 'PUT', `books/${id}/chapters/0`, { text: 'x' })).status, 403);
     const now = Date.now();

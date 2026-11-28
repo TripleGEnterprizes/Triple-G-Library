@@ -9,5 +9,9 @@ In Clerk, keep sign-up in Restricted mode (invite only). The app needs no secret
 `npm test` runs the tests. For local development apply `migrations/0001_init.sql` with
 `npx wrangler d1 execute triple-g-library --local --file migrations/0001_init.sql`.
 
+## Scanned books
+Recognised in the browser (English only). Finished pages are saved on the device until the book is uploaded.
+Text in the page margins is kept apart as side notes. Chapters come from the Contents page when there is one.
+
 ## Not yet included
-Scanned PDFs, audio, offline use and install button, courses and notes.
+Audio, offline use and install button, courses and notes.

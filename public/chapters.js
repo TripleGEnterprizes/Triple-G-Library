@@ -1,3 +1,4 @@
+import { readContents, locateSections } from './contents.js';
 // Pure functions: clean page text and split a book into chapters.
 const norm = s => s.replace(/\d+/g, '#').trim().toLowerCase();
 
@@ -19,12 +20,15 @@ export function cleanPages(pages) {
   });
 }
 
-const HEADING = /^(chapter|unit|module|lesson|part)\s+(\d+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(\s*[:.\-–—]\s*.{0,80}|\s*)$/i;
+const HEADING = /^(chapter|unit|module|lesson|part|law|rule|section|week)\s+(\d+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(\s*[:.\-–—]\s*.{0,80}|\s*)$/i;
 
-/** outline: [{title, page}] (0-based pages). Returns [{title, start, end}] with inclusive pages. */
-export function detectChapters(pages, outline = []) {
-  let marks = outline.filter(o => o.page >= 0 && o.page < pages.length).sort((a, b) => a.page - b.page);
-  let method = 'bookmarks';
+/** outline: [{title, page}] (0-based pages). contentsPages: unfiltered lines, used to read the Contents page.
+ *  Returns {method, chapters: [{title, start, end}]} with inclusive pages. */
+export function detectChapters(pages, outline = [], contentsPages = pages) {
+  const { sections, listed } = locateSections(contentsPages, readContents(contentsPages));
+  const usable = sections.length >= 3 && sections.filter(s => s.confirmed).length >= listed / 2;
+  let marks = usable ? sections : outline.filter(o => o.page >= 0 && o.page < pages.length).sort((a, b) => a.page - b.page);
+  let method = usable ? 'the Contents page' : 'bookmarks';
   if (marks.length < 2) {
     method = 'headings'; marks = []; const used = new Set();
     pages.forEach((lines, page) => {

@@ -20,6 +20,7 @@
     <section id="add" hidden>
       <label>PDF file <input id="file" type="file" accept="application/pdf"></label>
       <progress id="bar" max="1" value="0" hidden></progress>
+      <button type="button" id="cancel" hidden>Stop</button>
       <form id="review" hidden>
         <label>Title <input id="title" required></label>
         <label>Author <input id="author"></label>
@@ -35,7 +36,9 @@
       <button id="back">← Library</button>
       <h2 id="booktitle"></h2>
       <select id="chapter" aria-label="Chapter"></select>
+      <label id="sidepick" hidden>Side notes <select id="sidemode"><option value="off">Off</option><option value="end">End of chapter</option></select></label>
       <article id="text"></article>
+      <section id="sidenotes" hidden><h3>Side notes</h3><div id="sidetext"></div></section>
       <button id="next">Next chapter →</button>
     </section>
   </div>

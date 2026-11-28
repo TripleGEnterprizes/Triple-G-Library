@@ -83,14 +83,20 @@ export async function handle(req, env, user) {
       const b = await req.json().catch(() => ({}));
       const text = typeof b.text === 'string' ? b.text : '';
       if (!text.trim() || text.length > MAX_TEXT) return json({ error: 'Chapter is empty or too long' }, 400);
+      const side = typeof b.side === 'string' ? b.side : '';
+      if (side.length > MAX_TEXT) return json({ error: 'Side notes are too long' }, 400);
       await env.FILES.put(key, text);
+      const sideKey = `books/${id}/ch${idx}.side.txt`;
+      if (side.trim()) await env.FILES.put(sideKey, side); else await env.FILES.delete(sideKey);
       await db.prepare('INSERT OR REPLACE INTO chapters (book_id, idx, title, start_page, end_page, char_count, text_key) VALUES (?,?,?,?,?,?,?)')
         .bind(id, idx, str(b.title, 200) || `Chapter ${idx + 1}`, b.startPage ?? null, b.endPage ?? null, text.length, key).run();
       return json({ ok: true });
     }
     if (m === 'GET') {
       const o = await env.FILES.get(key);
-      return o ? json({ text: await o.text() }) : json({ error: 'Not found' }, 404);
+      if (!o) return json({ error: 'Not found' }, 404);
+      const s = await env.FILES.get(`books/${id}/ch${idx}.side.txt`);
+      return json({ text: await o.text(), side: s ? await s.text() : '' });
     }
   }
 

@@ -1,5 +1,6 @@
 const V = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
 
+/** The caller must call close() when finished with the document. */
 export async function readPdf(file, onProgress) {
   const lib = await import(V + 'pdf.min.mjs');
   lib.GlobalWorkerOptions.workerSrc = V + 'pdf.worker.min.mjs';
@@ -31,6 +32,5 @@ export async function readPdf(file, onProgress) {
     } catch { /* broken bookmark */ }
   }
   const meta = await doc.getMetadata().catch(() => ({}));
-  await task.destroy();
-  return { pages, hash, outline, title: meta.info?.Title, author: meta.info?.Author };
+  return { doc, close: () => task.destroy(), pages, hash, outline, title: meta.info?.Title, author: meta.info?.Author };
 }
