@@ -57,8 +57,9 @@ $('#file').onchange = run(async () => {
   $('#bar').hidden = false; say('Reading the PDF…');
   const pdf = await readPdf(file, v => { $('#bar').value = v; });
   const pages = cleanPages(pdf.pages);
-  if (pages.flat().join('').length < pages.length * 50) { $('#bar').hidden = true; return say('This looks like a scanned PDF. Text recognition is not supported yet.'); }
-  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const withText = pdf.pages.filter(l => l.join('').length >= 50).length;
+  if (withText < pages.length * 0.5) { $('#bar').hidden = true; return say(`Readable text was found on only ${withText} of ${pages.length} pages. This is probably a scanned PDF, which is not supported yet.`); }
+  const hash = pdf.hash;
   const { chapters, method } = detectChapters(pages, pdf.outline);
   imported = { file, pages, hash };
   $('#title').value = pdf.title || file.name.replace(/\.pdf$/i, ''); $('#author').value = pdf.author || '';

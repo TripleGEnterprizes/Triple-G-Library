@@ -3,10 +3,17 @@ const V = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
 export async function readPdf(file, onProgress) {
   const lib = await import(V + 'pdf.min.mjs');
   lib.GlobalWorkerOptions.workerSrc = V + 'pdf.worker.min.mjs';
-  const doc = await lib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
+  // Read the file once: phones can run out of memory holding several copies.
+  let buffer = await file.arrayBuffer();
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const task = lib.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false });
+  buffer = null;
+  const doc = await task.promise;
   const pages = [];
   for (let i = 1; i <= doc.numPages; i++) {
-    const { items } = await (await doc.getPage(i)).getTextContent();
+    const page = await doc.getPage(i);
+    const { items } = await page.getTextContent();
+    page.cleanup();
     const lines = []; let line = '';
     for (const it of items) {
       line += it.str;
@@ -24,5 +31,6 @@ export async function readPdf(file, onProgress) {
     } catch { /* broken bookmark */ }
   }
   const meta = await doc.getMetadata().catch(() => ({}));
-  return { pages, outline, title: meta.info?.Title, author: meta.info?.Author };
+  await task.destroy();
+  return { pages, hash, outline, title: meta.info?.Title, author: meta.info?.Author };
 }
