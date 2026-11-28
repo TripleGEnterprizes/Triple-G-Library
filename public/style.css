@@ -1,0 +1,9 @@
+:root{color-scheme:light dark}body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center}h1{font-size:1.4rem}
+button,input,select{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid #8886}
+button{cursor:pointer}nav,.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+nav button[aria-current]{background:#2563eb;color:#fff}ul{list-style:none;padding:0}
+li.book{border:1px solid #8886;border-radius:12px;padding:12px;margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+li.book div{flex:1;min-width:200px}small{opacity:.7;display:block}label{display:block;margin:10px 0}progress{width:100%}
+#chapters li{display:flex;gap:6px;margin-bottom:6px}#chapters input[type=text]{flex:1;min-width:0}#chapters input[type=number]{width:80px}
+#text{white-space:pre-wrap;margin:16px 0}[hidden]{display:none!important}

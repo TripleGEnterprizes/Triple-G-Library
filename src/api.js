@@ -1,0 +1,130 @@
+export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+const MAX_PDF = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300;
+const isAdmin = (env, u) => (env.ADMIN_USER_IDS || '').split(',').map(s => s.trim()).includes(u);
+const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const int = v => Number.isInteger(v) && v >= 0;
+
+export async function handle(req, env, user) {
+  const url = new URL(req.url), p = url.pathname.split('/').filter(Boolean).slice(1), m = req.method;
+  const db = env.DB;
+  if (p[0] !== 'books') return json({ error: 'Not found' }, 404);
+  const [, id, sub, n] = p;
+
+  if (!id && m === 'GET') {
+    const mine = url.searchParams.get('scope') === 'mine';
+    const { results } = await db.prepare(
+      `SELECT b.id, b.title, b.author, b.kind, b.chapter_count, b.owner_id = ?1 AS owned,
+              s.user_id IS NOT NULL AS saved, p.chapter_idx, p.position
+       FROM books b
+       LEFT JOIN shelf s ON s.book_id = b.id AND s.user_id = ?1
+       LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?1
+       WHERE (b.status = 'ready' OR b.owner_id = ?1) ${mine ? 'AND (b.owner_id = ?1 OR s.user_id IS NOT NULL)' : ''}
+       ORDER BY b.title COLLATE NOCASE`).bind(user).all();
+    return json({ books: results.map(b => ({ ...b, canDelete: !!b.owned || isAdmin(env, user) })) });
+  }
+
+  // Start (or restart) an upload
+  if (!id && m === 'POST') {
+    const b = await req.json().catch(() => ({}));
+    const title = str(b.title, 200), hash = str(b.fileHash, 64);
+    if (!title || !/^[a-f0-9]{64}$/.test(hash)) return json({ error: 'Title and file are required' }, 400);
+    const old = await db.prepare('SELECT id, owner_id, status FROM books WHERE file_hash = ?').bind(hash).first();
+    if (old) {
+      if (old.status === 'uploading' && old.owner_id === user) return json({ id: old.id });
+      return json({ error: 'This book is already in the library', id: old.id }, 409);
+    }
+    const bid = crypto.randomUUID();
+    await db.batch([
+      db.prepare('INSERT INTO books (id, owner_id, title, author, kind, file_hash) VALUES (?,?,?,?,?,?)')
+        .bind(bid, user, title, str(b.author, 200) || null, b.kind === 'course' ? 'course' : 'book', hash),
+      db.prepare('INSERT INTO shelf (user_id, book_id) VALUES (?,?)').bind(user, bid),
+    ]);
+    return json({ id: bid }, 201);
+  }
+
+  const book = id && await db.prepare('SELECT * FROM books WHERE id = ?').bind(id).first();
+  if (!book || (book.status !== 'ready' && book.owner_id !== user && !isAdmin(env, user))) return json({ error: 'Not found' }, 404);
+  const uploading = book.owner_id === user && book.status === 'uploading';
+
+  if (!sub && m === 'GET') {
+    const [ch, pr] = await db.batch([
+      db.prepare('SELECT idx, title, start_page, end_page, char_count FROM chapters WHERE book_id = ? ORDER BY idx').bind(id),
+      db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
+    ]);
+    return json({ id, title: book.title, kind: book.kind, chapters: ch.results, progress: pr.results[0] || null });
+  }
+  if (!sub && m === 'DELETE') {
+    if (book.owner_id !== user && !isAdmin(env, user)) return json({ error: 'Only the uploader or an admin can delete' }, 403);
+    let cursor;
+    do {
+      const list = await env.FILES.list({ prefix: `books/${id}/`, cursor });
+      if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+    await db.batch(['chapters', 'shelf', 'progress', 'notes'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+      .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
+    return json({ ok: true });
+  }
+
+  if (sub === 'pdf' && m === 'PUT') {
+    if (!uploading) return json({ error: 'Not allowed' }, 403);
+    const size = Number(req.headers.get('content-length'));
+    if (!size || size > MAX_PDF) return json({ error: 'PDF must be under 95 MB' }, 413);
+    await env.FILES.put(`books/${id}/original.pdf`, req.body, { httpMetadata: { contentType: 'application/pdf' } });
+    return json({ ok: true });
+  }
+
+  if (sub === 'chapters' && n !== undefined) {
+    const idx = Number(n);
+    if (!int(idx) || idx >= MAX_CHAPTERS) return json({ error: 'Bad chapter' }, 400);
+    const key = `books/${id}/ch${idx}.txt`;
+    if (m === 'PUT') {
+      if (!uploading) return json({ error: 'Not allowed' }, 403);
+      const b = await req.json().catch(() => ({}));
+      const text = typeof b.text === 'string' ? b.text : '';
+      if (!text.trim() || text.length > MAX_TEXT) return json({ error: 'Chapter is empty or too long' }, 400);
+      await env.FILES.put(key, text);
+      await db.prepare('INSERT OR REPLACE INTO chapters (book_id, idx, title, start_page, end_page, char_count, text_key) VALUES (?,?,?,?,?,?,?)')
+        .bind(id, idx, str(b.title, 200) || `Chapter ${idx + 1}`, b.startPage ?? null, b.endPage ?? null, text.length, key).run();
+      return json({ ok: true });
+    }
+    if (m === 'GET') {
+      const o = await env.FILES.get(key);
+      return o ? json({ text: await o.text() }) : json({ error: 'Not found' }, 404);
+    }
+  }
+
+  if (sub === 'finish' && m === 'POST') {
+    if (!uploading) return json({ error: 'Not allowed' }, 403);
+    const { count } = await req.json().catch(() => ({}));
+    const have = await db.prepare('SELECT COUNT(*) AS c FROM chapters WHERE book_id = ? AND idx < ?').bind(id, count ?? 0).first();
+    if (!count || have.c !== count) return json({ error: 'Some chapters are missing' }, 400);
+    await db.batch([
+      db.prepare('DELETE FROM chapters WHERE book_id = ? AND idx >= ?').bind(id, count),
+      db.prepare("UPDATE books SET status = 'ready', chapter_count = ? WHERE id = ?").bind(count, id),
+    ]);
+    return json({ ok: true });
+  }
+
+  if (sub === 'shelf' && (m === 'PUT' || m === 'DELETE')) {
+    await db.prepare(m === 'PUT' ? 'INSERT OR IGNORE INTO shelf (user_id, book_id) VALUES (?,?)' : 'DELETE FROM shelf WHERE user_id = ? AND book_id = ?')
+      .bind(user, id).run();
+    return json({ ok: true });
+  }
+
+  if (sub === 'progress' && m === 'PUT') {
+    const b = await req.json().catch(() => ({}));
+    if (!int(b.chapter) || b.chapter >= book.chapter_count || !(b.position >= 0 && b.position <= 1) || !int(b.at))
+      return json({ error: 'Bad progress' }, 400);
+    // Newest timestamp wins, so a late offline sync cannot rewind the reader
+    const at = Math.min(b.at, Date.now());
+    await db.batch([
+      db.prepare(`INSERT INTO progress (user_id, book_id, chapter_idx, position, updated_at) VALUES (?,?,?,?,?)
+        ON CONFLICT(user_id, book_id) DO UPDATE SET chapter_idx = excluded.chapter_idx, position = excluded.position, updated_at = excluded.updated_at
+        WHERE excluded.updated_at >= progress.updated_at`).bind(user, id, b.chapter, b.position, at),
+      db.prepare('INSERT OR IGNORE INTO shelf (user_id, book_id) VALUES (?,?)').bind(user, id),
+    ]);
+    return json({ ok: true });
+  }
+  return json({ error: 'Not found' }, 404);
+}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triple G Library</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>Triple G Library</h1><div id="user"></div></header>
+<main>
+  <p id="msg" role="status">Loading…</p>
+  <div id="signin"></div>
+  <div id="app" hidden>
+    <nav><button data-tab="mine">My Library</button><button data-tab="all">All Books</button><button data-tab="add">Add PDF</button></nav>
+    <section id="list">
+      <div class="filters"><input id="search" type="search" placeholder="Search title or author">
+        <select id="kind"><option value="">Books and courses</option><option value="book">Books</option><option value="course">Courses</option></select></div>
+      <ul id="books"></ul>
+    </section>
+    <section id="add" hidden>
+      <label>PDF file <input id="file" type="file" accept="application/pdf"></label>
+      <progress id="bar" max="1" value="0" hidden></progress>
+      <form id="review" hidden>
+        <label>Title <input id="title" required></label>
+        <label>Author <input id="author"></label>
+        <label>Type <select id="type"><option value="book">Book</option><option value="course">Course</option></select></label>
+        <h2 id="found"></h2>
+        <p>Check the chapters. Rename them, change start pages, or add and remove them.</p>
+        <ol id="chapters"></ol>
+        <button type="button" id="addch">Add chapter</button>
+        <button type="submit">Save to library</button>
+      </form>
+    </section>
+    <section id="reader" hidden>
+      <button id="back">← Library</button>
+      <h2 id="booktitle"></h2>
+      <select id="chapter" aria-label="Chapter"></select>
+      <article id="text"></article>
+      <button id="next">Next chapter →</button>
+    </section>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body></html>

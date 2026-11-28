@@ -1,0 +1,7 @@
+-- Already applied to the remote database on 2026-11-28. Used for local development.
+CREATE TABLE books (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL, author TEXT, kind TEXT NOT NULL DEFAULT 'book' CHECK (kind IN ('book','course')), file_hash TEXT NOT NULL UNIQUE, chapter_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'uploading' CHECK (status IN ('uploading','ready')), created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE chapters (book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, idx INTEGER NOT NULL, title TEXT NOT NULL, start_page INTEGER, end_page INTEGER, char_count INTEGER NOT NULL, text_key TEXT NOT NULL, audio_key TEXT, audio_status TEXT NOT NULL DEFAULT 'none', PRIMARY KEY (book_id, idx));
+CREATE TABLE shelf (user_id TEXT NOT NULL, book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, added_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, book_id));
+CREATE TABLE progress (user_id TEXT NOT NULL, book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, chapter_idx INTEGER NOT NULL, position REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, book_id));
+CREATE TABLE notes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, chapter_idx INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX notes_user_book ON notes(user_id, book_id);
