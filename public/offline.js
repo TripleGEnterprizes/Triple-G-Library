@@ -15,6 +15,21 @@ export async function keepState(user, id, state) {
   const meta = await book(user, id);
   if (meta) await store.put('offline', base(user, id) + 'meta', { ...meta, ...state });
 }
+/** What this device holds for a book. latest ({revision, audio, art} counts) adds what has changed since. */
+export async function check(user, id, latest) {
+  const meta = await book(user, id);
+  if (!meta) return null;
+  const keys = new Set((await store.list('offline', base(user, id))).map(k => k.slice(base(user, id).length)));
+  const count = (list, prefix) => list.filter(i => keys.has(prefix + i)).length;
+  const all = meta.chapters.map(c => c.idx), heard = meta.chapters.filter(c => c.audio).map(c => c.idx), drawn = meta.art || [];
+  const text = count(all, 'ch|'), audio = count(heard, 'au|'), need = [];
+  if (latest && outdated(meta, latest)) need.push('the rebuilt chapters');
+  if (text < all.length) need.push('chapter text');
+  if (audio < heard.length || latest?.audio > heard.length) need.push('new audio');
+  if (count(drawn, 'art|') < drawn.length || latest?.art > drawn.length) need.push('new artwork');
+  if (!keys.has('pdf')) need.push('the book pages');
+  return { need, chapters: text, audio, pages: !!await pdf(user, id) };
+}
 export async function books(user) {
   const keys = (await store.list('offline', user + '|')).filter(k => k.endsWith('|meta'));
   return Promise.all(keys.map(k => store.get('offline', k)));
@@ -25,10 +40,12 @@ export const outdated = (copy, latest) => !!copy && (copy.revision || 0) !== (la
 export async function save(user, id, fetchers, onProgress) {
   const meta = await fetchers.book();
   if (outdated(await book(user, id), meta)) await remove(user, id);
-  // Stories show artwork; other books show the PDF's pages
-  if (meta.kind !== 'story' && !await pdf(user, id)) {
-    try { await store.put('offline', `${base(user, id)}pdf`, await fetchers.pdf()); }
+  // The PDF, for reading the book pages
+  if (!await pdf(user, id)) {
+    let file = false; // false: the server has no PDF, so there is nothing more to fetch
+    try { file = await fetchers.pdf(); }
     catch (e) { if (e.status !== 404) throw e; }
+    await store.put('offline', `${base(user, id)}pdf`, file);
   }
   for (const [n, c] of meta.chapters.entries()) {
     const at = base(user, id);

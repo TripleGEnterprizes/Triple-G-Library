@@ -94,6 +94,13 @@ test('upload, share, progress and delete', async () => {
     assert.equal(await (await handle(new Request(`http://x/api/books/${id}/art/0`), env, 'u2')).text(), 'JPG');
     assert.deepEqual((await call('u2', 'GET', `books/${id}`)).art, [0]);
 
+    // Saved scan results
+    assert.equal((await call('u1', 'GET', `books/${id}/scan`)).status, 404);
+    assert.equal((await call('u2', 'PUT', `books/${id}/scan`, { pages: [] })).status, 403);
+    assert.equal((await call('u1', 'PUT', `books/${id}/scan`, { nope: 1 })).status, 400);
+    assert.equal((await call('u1', 'PUT', `books/${id}/scan`, { version: 2, pages: [1] })).status, 200);
+    assert.deepEqual((await call('u1', 'GET', `books/${id}/scan`)).pages, [1]);
+
     // Rebuild: chapter 0 splits in two, keeping notes; the unchanged text keeps its audio and artwork
     const same = 'Words to learn. '.repeat(40), rev = 'abcdefgh1';
     await call('u2', 'PUT', `books/${id}/notes/0`, { body: 'keep me', at: Date.now() });

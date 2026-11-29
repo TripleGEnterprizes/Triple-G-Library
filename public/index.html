@@ -60,6 +60,7 @@
       <h2 id="booktitle"></h2>
       <p class="note" id="overalltext"></p><progress id="overallbar" max="100" value="0" aria-label="Completion"></progress>
       <div class="actions"><button type="button" class="btn" id="download">Download for offline</button><button type="button" class="btn link" id="undownload" hidden>Remove download</button></div>
+      <p class="note" id="offlinecheck" role="status"></p>
       <select id="chapter" aria-label="Chapter"></select>
       <div class="card" id="listen">
         <h3>Listen</h3>
@@ -81,16 +82,17 @@
           <button type="submit" class="btn primary" id="askbtn">Ask</button></form>
         <p class="note" id="askmsg" role="status"></p><div id="answers"></div>
         <p class="note">Answers are written by AI from passages in this book. Check them against the sources. Needs a connection.</p></details>
-      <details class="card" id="pages" hidden><summary>Pictures and pages from the PDF</summary>
-        <p class="note" id="pagenote" role="status"></p>
-        <div id="pageview" hidden><div id="pagebox"><canvas id="pagecanvas" role="img"></canvas></div>
-          <div class="actions"><button type="button" class="btn" id="prevpage">Previous page</button><button type="button" class="btn" id="nextpage">Next page</button>
-            <button type="button" class="btn" id="nextpic">Next picture</button><button type="button" class="btn" id="zoom" aria-pressed="false">Zoom in</button></div></div></details>
       <figure class="card" id="art" hidden><img id="artimage" alt="AI artwork for this chapter" hidden>
         <figcaption class="note" id="artnote" role="status"></figcaption>
         <button type="button" class="btn primary" id="drawart" hidden>Draw artwork for this chapter</button>
         <button type="button" class="btn link danger" id="delart" hidden>Remove artwork</button></figure>
       <label id="sidepick" hidden>Side notes <select id="sidemode"><option value="off">Off</option><option value="end">End of chapter</option></select></label>
+      <div class="actions" id="readmode" role="group" aria-label="Read as"><button type="button" class="btn" id="astext">Read as text</button><button type="button" class="btn" id="aspages">Read book pages</button></div>
+      <section class="card" id="pages" hidden aria-label="Book pages">
+        <p class="note" id="pagenote" role="status"></p>
+        <div id="pageview" hidden><div id="pagebox"><canvas id="pagecanvas" role="img"></canvas></div>
+          <div class="actions"><button type="button" class="btn" id="prevpage">Previous page</button><button type="button" class="btn primary" id="nextpage">Next page</button>
+            <button type="button" class="btn" id="nextpic">Next picture</button><button type="button" class="btn" id="zoom" aria-pressed="false">Zoom in</button></div></div></section>
       <article id="text" class="card"></article>
       <section id="sidenotes" class="card" hidden><h3>Side notes</h3><div id="sidetext"></div></section>
       <section class="card" id="lesson" hidden><h3>Lesson and quiz</h3><div id="lessonbody"></div><p class="note" id="lessonmsg" role="status"></p></section>

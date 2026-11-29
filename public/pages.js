@@ -1,5 +1,5 @@
 // Shows the PDF's own pages, so pictures, charts and tables appear exactly as printed.
-import { library, PDF_OPTIONS } from './pdf.js';
+import { library, PDF_OPTIONS, VIEWER_FILES } from './pdf.js';
 
 export async function openPages(blob) {
   const lib = await library();
@@ -38,6 +38,10 @@ export async function openPages(blob) {
 }
 /** Saves the PDF viewer itself, so downloaded pages also open without a connection. */
 export async function warmViewer() {
-  const { workerSrc } = (await library()).GlobalWorkerOptions;
-  await fetch(workerSrc);
+  if (!globalThis.caches) return;
+  await (await caches.open('library-v1')).addAll(VIEWER_FILES);
+}
+export async function viewerSaved() {
+  if (!globalThis.caches) return true;
+  return (await Promise.all(VIEWER_FILES.map(f => caches.match(f)))).every(Boolean);
 }

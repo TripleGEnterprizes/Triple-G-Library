@@ -1,8 +1,9 @@
 const ROOT = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';
 export const PDF_OPTIONS = { isEvalSupported: false, standardFontDataUrl: ROOT + 'standard_fonts/', cMapUrl: ROOT + 'cmaps/', cMapPacked: true };
+export const VIEWER_FILES = [ROOT + 'build/pdf.min.mjs', ROOT + 'build/pdf.worker.min.mjs'];
 export async function library() {
-  const lib = await import(ROOT + 'build/pdf.min.mjs');
-  lib.GlobalWorkerOptions.workerSrc = ROOT + 'build/pdf.worker.min.mjs';
+  const lib = await import(VIEWER_FILES[0]);
+  lib.GlobalWorkerOptions.workerSrc = VIEWER_FILES[1];
   return lib;
 }
 

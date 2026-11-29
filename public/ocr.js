@@ -1,7 +1,8 @@
 // Text recognition for scanned PDFs, run on this device. Finished pages are kept so it can resume.
+// The raw lines are what gets saved with the book, so later layout fixes apply without scanning again.
 import { splitPage } from './layout.js';
 const CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.esm.min.js';
-const VERSION = 1; // change when saved page results become incompatible
+const VERSION = 2; // change when saved page results become incompatible
 
 function database() {
   return new Promise(ok => {
@@ -22,6 +23,12 @@ const request = (db, mode, fn) => new Promise(ok => {
 const range = hash => IDBKeyRange.bound(`${hash}:`, `${hash}:￿`);
 export const forget = async hash => request(await database(), 'readwrite', s => s.delete(range(hash)));
 
+export const arrange = raw => raw.map(p => splitPage(p.lines, p.width, p.height));
+/** A scan saved with the book, if it fits this PDF. */
+export const usable = (scan, pages) => scan?.version === VERSION && scan.pages?.length === pages;
+export const keepScan = pages => ({ version: VERSION, pages });
+
+/** Resolves with one {lines, width, height} per page; pass it to arrange(). */
 export async function recognise(doc, hash, { onProgress, signal }) {
   const db = await database(), total = doc.numPages, results = new Array(total), todo = [];
   for (let i = 0; i < total; i++) {
@@ -61,7 +68,8 @@ export async function recognise(doc, hash, { onProgress, signal }) {
           const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false });
           const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines))
             .map(l => ({ text: l.text, conf: l.confidence, ...l.bbox }));
-          results[i] = splitPage(lines, canvas.width, canvas.height);
+          results[i] = { width: canvas.width, height: canvas.height,
+            lines: lines.map(l => ({ ...l, conf: Math.round(l.conf) })) };
           page.cleanup();
           await request(db, 'readwrite', s => s.put({ version: VERSION, page: results[i] }, `${hash}:${i}`));
           done++; fresh++;

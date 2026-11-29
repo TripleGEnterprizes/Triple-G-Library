@@ -4,7 +4,7 @@ import { drawScene } from './art.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300;
+const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300, MAX_SCAN = 20_000_000;
 // Large enough for notes joined together when chapters are rebuilt
 const MAX_NOTE = 100_000;
 const isAdmin = (env, u) => (env.ADMIN_USER_IDS || '').split(',').map(s => s.trim()).includes(u);
@@ -34,7 +34,9 @@ export async function handle(req, env, user) {
   if (!id && m === 'GET') {
     const mine = url.searchParams.get('scope') === 'mine';
     const { results } = await db.prepare(
-      `SELECT b.id, b.title, b.author, b.kind, b.story, b.chapter_count, b.owner_id = ?1 AS owned,
+      `SELECT b.id, b.title, b.author, b.kind, b.story, b.chapter_count, b.revision,
+       (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.audio_status = 'ready') AS audio_count,
+       (SELECT COUNT(*) FROM art a WHERE a.book_id = b.id) AS art_count, b.owner_id = ?1 AS owned,
               s.user_id IS NOT NULL AS saved, p.chapter_idx, p.position
        FROM books b
        LEFT JOIN shelf s ON s.book_id = b.id AND s.user_id = ?1
@@ -135,6 +137,24 @@ export async function handle(req, env, user) {
     return json({ ok: true });
   }
 
+  // Text recognition results of a scanned book, so a rebuild does not have to scan it again
+  if (sub === 'scan' && n === undefined) {
+    const key = `books/${id}/scan.json`;
+    if (m === 'GET') {
+      const o = await env.FILES.get(key);
+      if (!o) return json({ error: 'No saved scan' }, 404);
+      return new Response(o.body, { headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store' } });
+    }
+    if (m === 'PUT') {
+      if (!manager) return json({ error: 'Only the uploader or an admin can save the scan' }, 403);
+      const body = await req.text();
+      let scan;
+      try { scan = JSON.parse(body); } catch {}
+      if (body.length > MAX_SCAN || !Array.isArray(scan?.pages)) return json({ error: 'Bad scan' }, 400);
+      await env.FILES.put(key, body);
+      return json({ ok: true });
+    }
+  }
   if (sub === 'pdf' && m === 'PUT') {
     if (!uploading) return json({ error: 'Not allowed' }, 403);
     const size = Number(req.headers.get('content-length'));

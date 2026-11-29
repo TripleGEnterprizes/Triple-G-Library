@@ -1,19 +1,19 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText } from './chapters.js';
-import { recognise, forget } from './ocr.js';
+import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
 import { makeAudio, VOICES } from './audio.js';
 import * as offline from './offline.js';
 import * as outbox from './outbox.js';
 import * as course from './course.js';
-import { openPages, warmViewer } from './pages.js';
+import { openPages, warmViewer, viewerSaved } from './pages.js';
 import { percent, teachable } from './percent.js';
 import { find } from './search.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-let clerk, user, books = [], downloaded = new Set(), tab = 'mine';
+let clerk, user, books = [], downloaded = new Set(), stale = new Set(), tab = 'mine';
 const typeName = k => ({ course: 'Course', story: 'Story' })[k] || 'Book';
 const noConnection = () => Object.assign(new Error('No connection. Reconnect to do this.'), { offline: true });
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { return null; } };
@@ -48,8 +48,11 @@ async function open(name) {
   if (name === 'add') return show('add');
   show('list'); books = []; $('#books').replaceChildren(el('li', { className: 'note', textContent: 'Loading books…' }));
   const saved = await offline.books(user).catch(() => []);
-  downloaded = new Set(saved.map(b => b.id));
-  try { books = (await api('books?scope=' + name)).books; }
+  downloaded = new Set(saved.map(b => b.id)); stale = new Set();
+  try {
+    books = (await api('books?scope=' + name)).books;
+    for (const b of books) if (downloaded.has(b.id) && (await offline.check(user, b.id, { revision: b.revision, audio: b.audio_count, art: b.art_count }).catch(() => null))?.need.length) stale.add(b.id);
+  }
   catch (e) {
     if (!e.offline) throw e;
     say('You are offline. Showing downloaded books.');
@@ -71,12 +74,18 @@ function bookCard(b) {
   const status = reading ? `Chapter ${b.chapter_idx + 1} of ${b.chapter_count}` : b.chapter_count ? `${b.chapter_count} chapters` : 'Upload not finished: add the same PDF again';
   const info = el('div', {}, el('h3', { textContent: b.title }),
     el('p', { className: 'note', textContent: [b.author, b.kind === 'book' ? '' : typeName(b.kind)].filter(Boolean).join(', ') }),
-    el('p', { className: 'note', textContent: [status, downloaded.has(b.id) ? 'downloaded' : ''].filter(Boolean).join(', ') }));
+    el('p', { className: 'note', textContent: [status, stale.has(b.id) ? 'download needs an update' : downloaded.has(b.id) ? 'downloaded' : ''].filter(Boolean).join(', ') }));
   if (b.chapter_count && (reading || b.percent)) info.append(el('p', { className: 'note', textContent: `${b.percent || 0}% complete` }),
     el('progress', { max: 100, value: b.percent || 0, ariaLabel: `${b.title}: ${b.percent || 0}% complete` }));
   const actions = el('div', { className: 'actions' });
   const action = (text, style, onclick) => actions.append(el('button', { className: `btn ${style}`, textContent: text, onclick: run(onclick) }));
   if (b.chapter_count) action(reading ? 'Continue' : 'Read', 'primary', () => read(b.id));
+  if (stale.has(b.id)) action('Update download', '', async ({ target }) => {
+    target.disabled = true;
+    try { await download(b.id, b.title, f => { target.textContent = `Downloading ${Math.round(f * 100)}%`; }); }
+    catch (e) { target.disabled = false; target.textContent = 'Update download'; throw e; }
+    await open(tab); say(`"${b.title}" is up to date on this device.`);
+  });
   if (!b.owned) action(b.saved ? 'Remove' : 'Save', '', async () => { await api(`books/${b.id}/shelf`, { method: b.saved ? 'DELETE' : 'PUT' }); await open(tab); });
   if (b.canDelete) action('Delete', 'link danger', async () => { if (confirm(`Delete "${b.title}" for everyone?`)) { await api('books/' + b.id, { method: 'DELETE' }); await open(tab); } });
   info.append(actions);
@@ -129,19 +138,26 @@ async function importFile(file) {
     let raw = pdf.pages, side = raw.map(() => []), all = raw;
     const scanned = raw.filter(l => l.join('').length >= 50).length < raw.length * 0.5;
     if (scanned) {
-      $('#file').disabled = true; $('#cancel').hidden = false; $('#bar').value = 0;
-      say('Scanned book: preparing text recognition…');
-      const result = await recognise(pdf.doc, pdf.hash, { signal: mine.signal, onProgress: p => {
-        $('#bar').value = p.done / p.total;
-        say(`Scanned book: read ${p.done} of ${p.total} pages. ${duration(p.secondsLeft)} Keep this page open.`);
-      } });
+      let scan = again && await api(`books/${again.id}/scan`).catch(e => { if (e.status === 404) return null; throw e; });
+      if (!usable(scan, raw.length)) {
+        $('#file').disabled = true; $('#cancel').hidden = false; $('#bar').value = 0;
+        say('Scanned book: preparing text recognition…');
+        scan = keepScan(await recognise(pdf.doc, pdf.hash, { signal: mine.signal, onProgress: p => {
+          $('#bar').value = p.done / p.total;
+          say(`Scanned book: read ${p.done} of ${p.total} pages. ${duration(p.secondsLeft)} Keep this page open.`);
+        } }));
+        // Saved straight away, so a later rebuild never needs to scan again
+        if (again) await api(`books/${again.id}/scan`, { method: 'PUT', body: scan }).then(() => forget(pdf.hash), () => {});
+      }
+      pdf.scan = scan;
+      const result = arrange(scan.pages);
       raw = result.map(r => r.main); side = result.map(r => r.side); all = result.map(r => r.all);
     }
     const pages = cleanPages(raw);
     if (!pages.flat().join('').trim()) return say('No readable text was found in this PDF.');
     const { chapters, method } = detectChapters(pages, pdf.outline, all);
     if (mine.signal.aborted) return;
-    imported = { file, pages, side, all, hash: pdf.hash };
+    imported = { file, pages, side, all, hash: pdf.hash, scan: pdf.scan };
     const at = readContents(all);
     $('#cfrom').value = at.first < 0 ? '' : at.first + 1; $('#cto').value = at.first < 0 ? '' : at.end + 1;
     $('#cfrom').max = $('#cto').max = all.length;
@@ -180,7 +196,7 @@ $('#rebuild').onclick = run(async () => {
 });
 $('#rebuildback').onclick = run(async () => { const { id } = rebuilding; endRebuild(); await read(id); });
 async function replaceChapters(list) {
-  const { id, kind, title } = rebuilding, { hash } = imported, newKind = $('#type').value, rev = crypto.randomUUID().replaceAll('-', '').slice(0, 20);
+  const { id, kind, title } = rebuilding, newKind = $('#type').value, rev = crypto.randomUUID().replaceAll('-', '').slice(0, 20);
   for (const [i, c] of list.entries()) {
     say(`Saving chapter ${i + 1} of ${list.length}…`);
     await api(`books/${id}/draft/${rev}/${i}`, { method: 'PUT', body: { text: c.text, side: c.side } });
@@ -190,7 +206,6 @@ async function replaceChapters(list) {
   await sync(); // changes still waiting belong to the old chapters, so send them first
   await api(`books/${id}/rebuild`, { method: 'POST', body: { rev, chapters: list.map(c => ({ title: c.title, startPage: c.start + 1, endPage: c.end + 1, chars: c.text.length })) } });
   if (newKind !== kind) await api('books/' + id, { method: 'PATCH', body: { kind: newKind } });
-  await forget(hash);
   endRebuild(); await read(id); say(`"${title}" was rebuilt: ${list.length} chapters.`);
 }
 $('#cancel').onclick = () => { job?.abort(); say('Stopping after the current page…'); };
@@ -238,7 +253,9 @@ $('#review').onsubmit = async ev => {
     }
     await api(`books/${id}/finish`, { method: 'POST', body: { count: list.length } });
     const saved = $('#title').value;
-    await forget(imported.hash);
+    // If saving the scan fails it stays on this device, ready for a rebuild
+    const kept = !imported.scan || await api(`books/${id}/scan`, { method: 'PUT', body: imported.scan }).then(() => true, () => false);
+    if (kept) await forget(imported.hash);
     $('#review').hidden = true; await open('mine'); say(`"${saved}" saved to the library.`);
   } catch (e) { say(e.message + ' Press save to try again.'); }
   finally { button.disabled = false; $('#bar').hidden = true; }
@@ -268,6 +285,8 @@ function drawOverall() {
 function remember(heard) {
   if (!current || !ready || $('#reader').hidden && player.paused) return;
   // While listening, the place in the audio counts; otherwise the place in the chapter text
+  // Scrolling around a book page does not move the place; turning pages does
+  if (heard === undefined && asPages()) return;
   const [top, length] = textSpan();
   const position = Math.min(1, Math.max(0, (heard ?? (length > 0 ? (scrollY - top) / length : 0)) || 0)), at = Date.now();
   change(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
@@ -298,14 +317,15 @@ async function loadChapter(i, position = 0) {
   const id = current.id;
   const { text, side } = await fresh(() => api(`books/${id}/chapters/${i}`), () => offline.chapter(user, id, i));
   if (chapterIdx !== i || current.id !== id) return;
-  $('#sidetext').textContent = side || ''; $('#sidepick').hidden = !side;
-  $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
+  $('#sidetext').textContent = side || '';
+  $('#sidemode').value = sidePref() ? 'end' : 'off';
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
-  drawModule(); drawOverall(); drawLesson(); drawTest(); drawListen(); drawPages(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
+  drawModule(); drawOverall(); drawLesson(); drawTest(); drawListen(); drawMode(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
   const [top, length] = textSpan();
-  scrollTo(0, position > 0.001 ? top + position * Math.max(0, length) : 0); ready = true;
+  scrollTo(0, !asPages() && position > 0.001 ? top + position * Math.max(0, length) : 0); ready = true;
   if (audioUrl == null) remember(position);
+  if (asPages()) openPageView(position); // shows its own errors, and must not hold up audio
 }
 async function read(id) {
   await sync(); say('');
@@ -314,7 +334,7 @@ async function read(id) {
   downloaded = new Set((await offline.books(user).catch(() => [])).map(b => b.id));
   $('#booktitle').textContent = current.title;
   $('#chapter').replaceChildren(...current.chapters.map(c => new Option(chapterName(c), c.idx)));
-  show('reader'); drawDownload();
+  show('reader'); drawDownload().catch(() => {});
   const waitingFor = what => { const b = outbox.pending()[`books/${id}/${what}`]?.body; return sameChapters(b, current) ? b : undefined; };
   const local = waitingFor('progress'), saved = current.progress;
   if (local && (!saved || local.at > saved.updated_at)) current.progress = { chapter_idx: local.chapter, position: local.position, updated_at: local.at };
@@ -424,6 +444,7 @@ function answerCard(question, reply, found) {
     const where = `${c.title}${c.start_page ? `, in PDF pages ${c.start_page} to ${c.end_page}` : ''}`;
     return el('details', {}, el('summary', { textContent: `Source ${n}: ${where}` }), el('blockquote', { textContent: p.text.trim() }),
       el('button', { type: 'button', className: 'btn', textContent: 'Show in chapter', onclick: run(async () => {
+        pref('readmode', 'text'); // the passage is highlighted by place in the text
         await loadChapter(p.chapter, p.position);
         const box = $('#text').getBoundingClientRect(); scrollTo(0, box.top + scrollY + p.position * box.height - 90);
       }) }));
@@ -450,39 +471,72 @@ $('#askform').onsubmit = run(async ev => {
   finally { $('#askbtn').disabled = false; }
 });
 
-// ---- Pages from the PDF (courses and technical books) ----
+// ---- Reading the book pages from the PDF ----
 let pdfView, pageNo = 1, pageRun = 0;
+const range = () => { const c = current.chapters[chapterIdx]; return [c.start_page || 1, c.end_page || c.start_page || 1]; };
+const asPages = () => pref('readmode') === 'pages' && !!current.chapters[chapterIdx]?.start_page;
+// The place in a chapter: 0 on its first page, 1 on its last
+const pagePlace = () => { const [first, last] = range(); return last > first ? (pageNo - first) / (last - first) : 1; };
 function closePages(release) {
-  pageRun++; $('#pages').open = false; $('#pageview').hidden = true; $('#pagenote').textContent = '';
+  pageRun++; $('#pageview').hidden = true; $('#pagenote').textContent = '';
   if (release && pdfView) { pdfView.close(); pdfView = null; }
 }
-const range = () => { const c = current.chapters[chapterIdx]; return [c.start_page || 1, c.end_page || c.start_page || 1]; };
-function drawPages() { $('#pages').hidden = current.kind === 'story' || !current.chapters[chapterIdx].start_page; }
-async function showPage(n) {
+function drawMode() {
+  const pages = asPages();
+  $('#readmode').hidden = !current.chapters[chapterIdx].start_page;
+  for (const [button, on] of [['#astext', !pages], ['#aspages', pages]]) { $(button).setAttribute('aria-pressed', on); $(button).classList.toggle('primary', on); }
+  $('#pages').hidden = !pages; $('#text').hidden = pages;
+  const side = !pages && !!$('#sidetext').textContent;
+  $('#sidepick').hidden = !side; $('#sidenotes').hidden = !side || !sidePref();
+}
+async function showPage(n, record = true) {
   const [first, last] = range();
   pageNo = Math.min(last, Math.max(first, n));
   $('#pagenote').textContent = `PDF page ${pageNo}. This chapter covers pages ${first} to ${last}.`;
-  $('#prevpage').disabled = pageNo <= first; $('#nextpage').disabled = $('#nextpic').disabled = pageNo >= last;
+  $('#prevpage').disabled = pageNo <= first && !chapterIdx;
+  $('#prevpage').textContent = pageNo <= first && chapterIdx ? 'Previous chapter' : 'Previous page';
+  const end = pageNo >= last, more = chapterIdx < current.chapters.length - 1;
+  $('#nextpage').disabled = end && !more; $('#nextpage').textContent = end && more ? 'Next chapter' : 'Next page';
+  $('#nextpic').disabled = end;
   $('#pagecanvas').ariaLabel = `PDF page ${pageNo}`;
   $('#pageview').hidden = false; $('#pagebox').scrollTo(0, 0);
+  if (record) remember(player.paused ? pagePlace() : undefined);
   await pdfView.draw(pageNo, $('#pagecanvas'), $('#pagebox').clientWidth || 360);
 }
-$('#pages').ontoggle = run(async () => {
-  if (!$('#pages').open || !$('#pageview').hidden) return;
+async function openPageView(position) {
   const book = current, mine = ++pageRun;
   try {
     if (pdfView?.book !== book.id) {
-      $('#pagenote').textContent = 'Getting the PDF. Large books take a moment the first time.';
+      $('#pagenote').textContent = 'Getting the book pages. Large books take a moment the first time.';
       const blob = await offline.pdf(user, book.id).catch(() => null) || await api(`books/${book.id}/pdf`, { blob: true });
       const opened = await openPages(blob);
       if (mine !== pageRun) return opened.close();
       pdfView?.close(); pdfView = { ...opened, book: book.id };
     }
-    await showPage(range()[0]);
-  } catch (e) { if (mine === pageRun) $('#pagenote').textContent = `The pages could not be shown. ${e.message}`; }
-});
-$('#prevpage').onclick = run(() => showPage(pageNo - 1));
-$('#nextpage').onclick = run(() => showPage(pageNo + 1));
+    if (mine !== pageRun) return;
+    const [first, last] = range();
+    await showPage(first + Math.round(position * (last - first)));
+  } catch (e) { if (mine === pageRun) $('#pagenote').textContent = `The pages could not be shown. ${e.message} You can still read as text.`; }
+}
+function setMode(mode) {
+  const place = current.progress?.chapter_idx === chapterIdx ? current.progress.position : 0;
+  ready = false; pref('readmode', mode); closePages(); drawMode();
+  if (mode === 'pages') { ready = true; return openPageView(place); }
+  const [top, length] = textSpan();
+  scrollTo(0, place > 0.001 ? top + place * Math.max(0, length) : 0); ready = true;
+}
+$('#astext').onclick = run(() => setMode('text'));
+$('#aspages').onclick = run(() => setMode('pages'));
+async function turn(step) {
+  const [first, last] = range(), n = pageNo + step;
+  if (n >= first && n <= last) return showPage(n);
+  const next = chapterIdx + step;
+  if (!current.chapters[next]) return;
+  await loadChapter(next, step > 0 ? 0 : 1);
+  $('#readmode').scrollIntoView();
+}
+$('#prevpage').onclick = run(() => turn(-1));
+$('#nextpage').onclick = run(() => turn(1));
 $('#nextpic').onclick = run(async () => {
   const mine = pageRun, [, last] = range();
   $('#nextpic').disabled = true; $('#pagenote').textContent = 'Looking for the next picture…';
@@ -491,7 +545,7 @@ $('#nextpic').onclick = run(async () => {
     if (mine !== pageRun) return;
     if (found) return showPage(n);
   }
-  await showPage(pageNo); $('#pagenote').textContent = 'No more pictures found in this chapter. Drawings made of lines may not be detected.';
+  await showPage(pageNo, false); $('#pagenote').textContent = 'No more pictures found in this chapter. Drawings made of lines may not be detected.';
 });
 $('#zoom').onclick = () => {
   const on = $('#pagebox').classList.toggle('zoomed');
@@ -522,7 +576,7 @@ $('#drawart').onclick = async () => {
   try {
     await api(`books/${book.id}/art/${i}`, { method: 'POST' });
     book.art.push(i);
-    if (here()) await drawArt();
+    if (here()) { await drawArt(); await drawDownload(); }
   } catch (e) { if (here()) { $('#artnote').textContent = e.message; $('#drawart').disabled = false; } }
 };
 $('#delart').onclick = run(async () => {
@@ -531,7 +585,8 @@ $('#delart').onclick = run(async () => {
   await api(`books/${book.id}/art/${i}`, { method: 'DELETE' });
   await offline.dropArt(user, book.id, i);
   book.art = book.art.filter(n => n !== i);
-  if (current === book && chapterIdx === i) await drawArt();
+  await offline.keepState(user, book.id, { art: book.art });
+  if (current === book) { await drawDownload(); if (chapterIdx === i) await drawArt(); }
 });
 $('#newtype').onchange = run(async () => {
   const kind = $('#newtype').value;
@@ -614,6 +669,7 @@ $('#delaudio').onclick = run(async () => {
   await api(`${path('chapters')}/audio`, { method: 'DELETE' });
   await offline.dropAudio(user, current.id, chapterIdx);
   current.chapters[chapterIdx].audio = 0; stopAudio(); pref(listenKey(), null); drawListen();
+  await offline.keepState(user, current.id, { chapters: current.chapters }); await drawDownload();
 });
 
 // ---- Making audio, one chapter at a time ----
@@ -654,7 +710,7 @@ async function create(bookId, title, list) {
         await result.forget();
       }
       made.push(names[n]);
-      if (current?.id === bookId) { current.chapters[c.idx].audio = 1; if (chapterIdx === c.idx) drawListen(); }
+      if (current?.id === bookId) { current.chapters[c.idx].audio = 1; if (chapterIdx === c.idx) drawListen(); drawDownload().catch(() => {}); }
     }
     status(`Audio is ready for "${title}": ${made.length === 1 ? made[0] : `${made.length} chapters, ${made[0]} to ${made.at(-1)}`}.`);
   } catch (e) {
@@ -667,26 +723,47 @@ $('#makeone').onclick = run(() => create(current.id, current.title, [current.cha
 $('#makeall').onclick = run(() => create(current.id, current.title, current.chapters.filter(c => c.idx >= chapterIdx && !c.audio).concat(current.chapters.filter(c => c.idx < chapterIdx && !c.audio))));
 
 // ---- Offline copies ----
-function drawDownload() {
-  const have = downloaded.has(current.id);
-  $('#download').textContent = have ? 'Update download' : 'Download for offline';
+async function drawDownload() {
+  const book = current, have = downloaded.has(book.id);
   $('#download').hidden = !clerk; $('#undownload').hidden = !have;
+  $('#download').textContent = 'Download for offline'; $('#download').classList.remove('primary');
+  $('#offlinecheck').textContent = '';
+  if (!have) return;
+  const latest = clerk && { revision: book.revision, audio: book.chapters.filter(c => c.audio).length, art: book.art.length };
+  const result = await offline.check(user, book.id, latest).catch(() => null);
+  if (current !== book || !result) return;
+  if (!await viewerSaved().catch(() => false)) result.need.push('the page viewer');
+  $('#download').textContent = result.need.length ? 'Update download' : 'Download again';
+  $('#download').classList.toggle('primary', !!result.need.length);
+  $('#offlinecheck').textContent = result.need.length ? `Offline check: missing ${result.need.join(', ')}.${clerk ? ' Tap Update download.' : ' Reconnect to update.'}`
+    : `Offline check: ready. Saved here: text for ${result.chapters} chapters, audio for ${result.audio}${result.pages ? ', and the book pages' : ''}.`;
 }
-$('#download').onclick = run(async () => {
-  const id = current.id, title = current.title, button = $('#download'); button.disabled = true;
+async function download(id, title, onProgress = () => {}) {
+  await sync();
+  await warmViewer().catch(() => {});
   try {
-    await sync();
-    if (current.kind !== 'story') await warmViewer().catch(() => {});
     await offline.save(user, id, {
       pdf: () => api(`books/${id}/pdf`, { blob: true }), art: i => api(`books/${id}/art/${i}`, { blob: true }),
       book: () => api('books/' + id), chapter: i => api(`books/${id}/chapters/${i}`), audio: i => api(`books/${id}/chapters/${i}/audio`, { blob: true }),
-    }, f => { button.textContent = `Downloading ${Math.round(f * 100)}%`; });
-    downloaded.add(id); say(`"${title}" is downloaded. You can read it without a connection.`);
+    }, onProgress);
   } catch (e) {
     throw e.name === 'QuotaExceededError' ? new Error('This device is out of space for downloads.') : e;
-  } finally { button.disabled = false; drawDownload(); }
+  }
+  downloaded.add(id); stale.delete(id); say(`"${title}" is downloaded. You can read it without a connection.`);
+}
+$('#download').onclick = run(async () => {
+  const { id, title } = current, button = $('#download'); button.disabled = true;
+  try {
+    await download(id, title, f => { button.textContent = `Downloading ${Math.round(f * 100)}%`; });
+    // Pick up anything that changed since the book was opened
+    if (current.id === id) {
+      const latest = await offline.book(user, id);
+      if (offline.outdated(current, latest)) await read(id);
+      else Object.assign(current, { chapters: latest.chapters, art: latest.art || [] });
+    }
+  } finally { button.disabled = false; await drawDownload(); }
 });
-$('#undownload').onclick = run(async () => { await offline.remove(user, current.id); downloaded.delete(current.id); drawDownload(); say('Download removed from this device.'); });
+$('#undownload').onclick = run(async () => { await offline.remove(user, current.id); downloaded.delete(current.id); await drawDownload(); say('Download removed from this device.'); });
 
 $('#sidemode').onchange = () => {
   const on = $('#sidemode').value === 'end';
