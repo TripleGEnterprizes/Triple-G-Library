@@ -1,12 +1,26 @@
 import { writeLesson, DAILY_UNITS, LESSON_COST, QUESTION_COST } from './lessons.js';
 import { answer } from './ask.js';
+import { drawScene } from './art.js';
+import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300;
+// Large enough for notes joined together when chapters are rebuilt
+const MAX_NOTE = 100_000;
 const isAdmin = (env, u) => (env.ADMIN_USER_IDS || '').split(',').map(s => s.trim()).includes(u);
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const int = v => Number.isInteger(v) && v >= 0;
 const LATER = 'Try again after midnight UTC.';
+// Stories are stored as books with a flag
+const kindOf = b => (b.story ? 'story' : b.kind);
+const columns = kind => [kind === 'course' ? 'course' : 'book', kind === 'story' ? 1 : 0];
+async function saveText(files, key, b) {
+  const text = typeof b.text === 'string' ? b.text : '', side = typeof b.side === 'string' ? b.side : '';
+  if (!text.trim() || text.length > MAX_TEXT) return json({ error: 'Chapter is empty or too long' }, 400);
+  if (side.length > MAX_TEXT) return json({ error: 'Side notes are too long' }, 400);
+  await files.put(key, text);
+  if (side.trim()) await files.put(sideKey(key), side); else await files.delete(sideKey(key));
+}
 /** Counts the cost before calling the AI, so the daily budget cannot be passed. */
 const spend = (db, cost) => db.prepare(`INSERT INTO ai_use (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + excluded.count WHERE count + excluded.count <= ${DAILY_UNITS} RETURNING count`)
   .bind(new Date().toISOString().slice(0, 10), cost).first();
@@ -20,7 +34,7 @@ export async function handle(req, env, user) {
   if (!id && m === 'GET') {
     const mine = url.searchParams.get('scope') === 'mine';
     const { results } = await db.prepare(
-      `SELECT b.id, b.title, b.author, b.kind, b.chapter_count, b.owner_id = ?1 AS owned,
+      `SELECT b.id, b.title, b.author, b.kind, b.story, b.chapter_count, b.owner_id = ?1 AS owned,
               s.user_id IS NOT NULL AS saved, p.chapter_idx, p.position
        FROM books b
        LEFT JOIN shelf s ON s.book_id = b.id AND s.user_id = ?1
@@ -31,7 +45,7 @@ export async function handle(req, env, user) {
       db.prepare('SELECT book_id, idx, title, char_count FROM chapters'),
       db.prepare('SELECT book_id, chapter_idx FROM done WHERE user_id = ?').bind(user),
     ]);
-    return json({ books: results.map(b => ({ ...b, canDelete: !!b.owned || isAdmin(env, user),
+    return json({ books: results.map(({ story, ...b }) => ({ ...b, kind: kindOf({ ...b, story }), canDelete: !!b.owned || isAdmin(env, user),
       percent: percent({ kind: b.kind, chapters: chapters.results.filter(c => c.book_id === b.id), done: done.results.filter(d => d.book_id === b.id).map(d => d.chapter_idx),
         progress: b.chapter_idx == null ? null : b }) })) });
   }
@@ -48,8 +62,8 @@ export async function handle(req, env, user) {
     }
     const bid = crypto.randomUUID();
     await db.batch([
-      db.prepare('INSERT INTO books (id, owner_id, title, author, kind, file_hash) VALUES (?,?,?,?,?,?)')
-        .bind(bid, user, title, str(b.author, 200) || null, b.kind === 'course' ? 'course' : 'book', hash),
+      db.prepare('INSERT INTO books (id, owner_id, title, author, kind, story, file_hash) VALUES (?,?,?,?,?,?,?)')
+        .bind(bid, user, title, str(b.author, 200) || null, ...columns(b.kind), hash),
       db.prepare('INSERT INTO shelf (user_id, book_id) VALUES (?,?)').bind(user, bid),
     ]);
     return json({ id: bid }, 201);
@@ -60,7 +74,7 @@ export async function handle(req, env, user) {
   const uploading = book.owner_id === user && book.status === 'uploading';
 
   if (!sub && m === 'GET') {
-    const [ch, pr, notes, done, lessons, scores, heard] = await db.batch([
+    const [ch, pr, notes, done, lessons, scores, heard, art] = await db.batch([
       db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
@@ -68,11 +82,23 @@ export async function handle(req, env, user) {
       db.prepare('SELECT chapter_idx, data FROM lessons WHERE book_id = ?').bind(id),
       db.prepare('SELECT quiz, score, total, best FROM scores WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, position, updated_at FROM listening WHERE book_id = ? AND user_id = ?').bind(id, user),
+      db.prepare('SELECT chapter_idx FROM art WHERE book_id = ?').bind(id),
     ]);
-    return json({ id, title: book.title, author: book.author, kind: book.kind, canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
+    return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, art: art.results.map(a => a.chapter_idx), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
       notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
       lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
       scores: Object.fromEntries(scores.results.map(({ quiz, ...s }) => [quiz, s])) });
+  }
+  const manager = book.owner_id === user || isAdmin(env, user);
+  // A change made on a device that has not seen the latest chapters
+  const stale = b => (b.rev || 0) !== book.revision;
+  const changed = () => json({ error: 'The chapters changed. Open the book again.' }, 400);
+  if (!sub && m === 'PATCH') {
+    const b = await req.json().catch(() => ({}));
+    if (!manager) return json({ error: 'Only the uploader or an admin can change the type' }, 403);
+    if (!['book', 'course', 'story'].includes(b.kind)) return json({ error: 'Bad type' }, 400);
+    await db.prepare('UPDATE books SET kind = ?, story = ? WHERE id = ?').bind(...columns(b.kind), id).run();
+    return json({ ok: true });
   }
   if (!sub && m === 'DELETE') {
     if (book.owner_id !== user && !isAdmin(env, user)) return json({ error: 'Only the uploader or an admin can delete' }, 403);
@@ -82,8 +108,30 @@ export async function handle(req, env, user) {
       if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
       .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
+    return json({ ok: true });
+  }
+
+  if (sub === 'pdf' && n === undefined && m === 'GET') {
+    const o = await env.FILES.get(`books/${id}/original.pdf`);
+    if (!o) return json({ error: 'The original PDF is missing' }, 404);
+    return new Response(o.body, { headers: { 'content-type': 'application/pdf', 'cache-control': 'private, no-store' } });
+  }
+  // Rebuilding: new chapter text is staged under its own version, then swapped in all at once
+  if (sub === 'draft' && part !== undefined && m === 'PUT') {
+    const i = Number(part);
+    if (!manager || book.status !== 'ready') return json({ error: 'Only the uploader or an admin can rebuild' }, 403);
+    if (!/^[a-z0-9]{8,32}$/.test(n) || !int(i) || i >= MAX_CHAPTERS) return json({ error: 'Bad chapter' }, 400);
+    return await saveText(env.FILES, draftKey(id, n, i), await req.json().catch(() => ({}))) || json({ ok: true });
+  }
+  if (sub === 'rebuild' && n === undefined && m === 'POST') {
+    if (!manager || book.status !== 'ready') return json({ error: 'Only the uploader or an admin can rebuild' }, 403);
+    const b = await req.json().catch(() => ({})), list = Array.isArray(b.chapters) ? b.chapters : [];
+    if (!/^[a-z0-9]{8,32}$/.test(b.rev) || !list.length || list.length > MAX_CHAPTERS || !list.every(c => int(c?.startPage) && int(c.endPage) && int(c.chars)))
+      return json({ error: 'Bad chapters' }, 400);
+    const next = list.map((c, i) => ({ title: str(c.title, 200) || `Chapter ${i + 1}`, startPage: c.startPage, endPage: c.endPage, chars: c.chars }));
+    if (!await commit(env, id, b.rev, next)) return json({ error: 'Some chapters are missing' }, 400);
     return json({ ok: true });
   }
 
@@ -99,11 +147,11 @@ export async function handle(req, env, user) {
     const idx = Number(n);
     if (!int(idx) || idx >= MAX_CHAPTERS) return json({ error: 'Bad chapter' }, 400);
     const key = `books/${id}/ch${idx}.txt`;
+    const saved = () => db.prepare('SELECT text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
     // Audio is shared: the first person to make it saves it for everyone
     if (part === 'audio') {
       const row = await db.prepare('SELECT audio_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
       if (!row) return json({ error: 'Not found' }, 404);
-      const mp3 = `books/${id}/ch${idx}.mp3`, manager = book.owner_id === user || isAdmin(env, user);
       if (m === 'GET') {
         const o = row.audio_key && await env.FILES.get(row.audio_key);
         if (!o) return json({ error: 'No audio yet' }, 404);
@@ -114,13 +162,15 @@ export async function handle(req, env, user) {
         if (row.audio_key && !manager) return json({ error: 'This chapter already has audio' }, 409);
         const size = Number(req.headers.get('content-length'));
         if (req.headers.get('content-type') !== 'audio/mpeg' || !size || size > MAX_AUDIO) return json({ error: 'Audio must be an MP3 under 95 MB' }, 413);
+        const mp3 = `books/${id}/audio/${crypto.randomUUID()}.mp3`;
         await env.FILES.put(mp3, req.body, { httpMetadata: { contentType: 'audio/mpeg' } });
         await db.prepare("UPDATE chapters SET audio_key = ?, audio_status = 'ready' WHERE book_id = ? AND idx = ?").bind(mp3, id, idx).run();
+        if (row.audio_key) await env.FILES.delete(row.audio_key);
         return json({ ok: true });
       }
       if (m === 'DELETE') {
         if (!manager) return json({ error: 'Only the uploader or an admin can delete audio' }, 403);
-        await env.FILES.delete(mp3);
+        if (row.audio_key) await env.FILES.delete(row.audio_key);
         await db.prepare("UPDATE chapters SET audio_key = NULL, audio_status = 'none' WHERE book_id = ? AND idx = ?").bind(id, idx).run();
         return json({ ok: true });
       }
@@ -130,21 +180,16 @@ export async function handle(req, env, user) {
     if (m === 'PUT') {
       if (!uploading) return json({ error: 'Not allowed' }, 403);
       const b = await req.json().catch(() => ({}));
-      const text = typeof b.text === 'string' ? b.text : '';
-      if (!text.trim() || text.length > MAX_TEXT) return json({ error: 'Chapter is empty or too long' }, 400);
-      const side = typeof b.side === 'string' ? b.side : '';
-      if (side.length > MAX_TEXT) return json({ error: 'Side notes are too long' }, 400);
-      await env.FILES.put(key, text);
-      const sideKey = `books/${id}/ch${idx}.side.txt`;
-      if (side.trim()) await env.FILES.put(sideKey, side); else await env.FILES.delete(sideKey);
+      const bad = await saveText(env.FILES, key, b);
+      if (bad) return bad;
       await db.prepare('INSERT OR REPLACE INTO chapters (book_id, idx, title, start_page, end_page, char_count, text_key) VALUES (?,?,?,?,?,?,?)')
-        .bind(id, idx, str(b.title, 200) || `Chapter ${idx + 1}`, b.startPage ?? null, b.endPage ?? null, text.length, key).run();
+        .bind(id, idx, str(b.title, 200) || `Chapter ${idx + 1}`, b.startPage ?? null, b.endPage ?? null, b.text.length, key).run();
       return json({ ok: true });
     }
     if (m === 'GET') {
-      const o = await env.FILES.get(key);
+      const row = await saved(), o = row && await env.FILES.get(row.text_key);
       if (!o) return json({ error: 'Not found' }, 404);
-      const s = await env.FILES.get(`books/${id}/ch${idx}.side.txt`);
+      const s = await env.FILES.get(sideKey(row.text_key));
       return json({ text: await o.text(), side: s ? await s.text() : '' });
     }
   }
@@ -172,13 +217,19 @@ export async function handle(req, env, user) {
     const idx = Number(n);
     if (n === undefined || !int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
     if (sub === 'done' && (m === 'PUT' || m === 'DELETE')) {
+      if (stale(await req.json().catch(() => ({})))) return changed();
       await db.prepare(m === 'PUT' ? 'INSERT OR IGNORE INTO done (user_id, book_id, chapter_idx) VALUES (?,?,?)' : 'DELETE FROM done WHERE user_id = ? AND book_id = ? AND chapter_idx = ?')
         .bind(user, id, idx).run();
       return json({ ok: true });
     }
     if (sub === 'notes' && m === 'PUT') {
       const b = await req.json().catch(() => ({}));
-      if (typeof b.body !== 'string' || b.body.length > 20000 || !int(b.at)) return json({ error: 'Bad note' }, 400);
+      if (typeof b.body !== 'string' || b.body.length > MAX_NOTE || !int(b.at)) return json({ error: 'Bad note' }, 400);
+      // A note typed before a rebuild is added to what is there, so nothing is overwritten
+      if (stale(b)) {
+        const have = await db.prepare('SELECT body FROM notes WHERE id = ?').bind(`${user}:${id}:${idx}`).first();
+        if (have && !have.body.includes(b.body)) b.body = `${have.body}\n\n${b.body}`;
+      }
       await db.prepare(`INSERT INTO notes (id, user_id, book_id, chapter_idx, body, updated_at) VALUES (?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at WHERE excluded.updated_at >= notes.updated_at`)
         .bind(`${user}:${id}:${idx}`, user, id, idx, b.body, Math.min(b.at, Date.now())).run();
@@ -188,7 +239,7 @@ export async function handle(req, env, user) {
 
   // Lessons are shared: written once, then the same for everyone
   if (sub === 'lessons' && !part && (m === 'POST' || m === 'DELETE')) {
-    const idx = Number(n), manager = book.owner_id === user || isAdmin(env, user);
+    const idx = Number(n);
     if (n === undefined || !int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
     if (m === 'DELETE') {
       if (!manager) return json({ error: 'Only the uploader or an admin can replace a lesson' }, 403);
@@ -199,8 +250,8 @@ export async function handle(req, env, user) {
     const saved = () => db.prepare('SELECT data FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).first();
     const old = await saved();
     if (old) return json({ lesson: JSON.parse(old.data) });
-    const chapter = await db.prepare('SELECT title FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
-    const file = chapter && await env.FILES.get(`books/${id}/ch${idx}.txt`);
+    const chapter = await db.prepare('SELECT title, text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+    const file = chapter && await env.FILES.get(chapter.text_key);
     if (!file) return json({ error: 'Not found' }, 404);
     const body = await file.text();
     if (body.trim().length < 300) return json({ error: 'This module is too short for a lesson' }, 400);
@@ -221,7 +272,10 @@ export async function handle(req, env, user) {
     const sound = p => int(p?.chapter) && p.chapter < book.chapter_count && int(p.start) && int(p.end) && p.end > p.start && p.end - p.start <= 1500;
     if (book.status !== 'ready' || !question || !picked.length || picked.length > 6 || !picked.every(sound)) return json({ error: 'Bad question' }, 400);
     const texts = new Map();
-    for (const i of new Set(picked.map(p => p.chapter))) texts.set(i, await (await env.FILES.get(`books/${id}/ch${i}.txt`))?.text() || '');
+    for (const i of new Set(picked.map(p => p.chapter))) {
+      const row = await db.prepare('SELECT text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, i).first();
+      texts.set(i, row && await (await env.FILES.get(row.text_key))?.text() || '');
+    }
     const parts = picked.map(p => texts.get(p.chapter).slice(p.start, p.end));
     if (parts.some(t => !t.trim())) return json({ error: 'The book changed. Open it again.' }, 400);
     if (!await spend(db, QUESTION_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
@@ -231,12 +285,49 @@ export async function handle(req, env, user) {
     return reply ? json(reply) : json({ error: 'The AI returned an unusable answer. Try again.' }, 502);
   }
 
+  // Story artwork is shared, like lessons
+  if (sub === 'art' && !part) {
+    const idx = Number(n);
+    if (n === undefined || !int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
+    const saved = () => db.prepare('SELECT file_key FROM art WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).first();
+    const old = await saved();
+    if (m === 'GET') {
+      const o = old && await env.FILES.get(old.file_key);
+      if (!o) return json({ error: 'No artwork yet' }, 404);
+      return new Response(o.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, no-store' } });
+    }
+    if (m === 'DELETE') {
+      if (!manager) return json({ error: 'Only the uploader or an admin can remove artwork' }, 403);
+      if (old) await env.FILES.delete(old.file_key);
+      await db.prepare('DELETE FROM art WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).run();
+      return json({ ok: true });
+    }
+    if (m === 'POST') {
+      if (book.status !== 'ready' || !book.story) return json({ error: 'Artwork is for stories' }, 400);
+      if (old) return json({ ok: true });
+      const chapter = await db.prepare('SELECT title, text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+      const file = chapter && await env.FILES.get(chapter.text_key);
+      if (!file) return json({ error: 'Not found' }, 404);
+      if (!await spend(db, QUESTION_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
+      let image;
+      try { image = await drawScene(env.AI, chapter.title, await file.text()); }
+      catch (e) { console.error(e); }
+      if (!image) return json({ error: `The AI could not draw this chapter. Try again; if it keeps failing, today's free allowance may be used up. ${LATER}` }, 502);
+      const fileKey = `books/${id}/art/${crypto.randomUUID()}.jpg`;
+      await env.FILES.put(fileKey, image, { httpMetadata: { contentType: 'image/jpeg' } });
+      await db.prepare('INSERT OR IGNORE INTO art (book_id, chapter_idx, file_key, created_by) VALUES (?,?,?,?)').bind(id, idx, fileKey, user).run();
+      if ((await saved()).file_key !== fileKey) await env.FILES.delete(fileKey); // someone else drew it first
+      return json({ ok: true }, 201);
+    }
+  }
+
   // Private scores: one per module quiz, plus "final" for the course test
   if (sub === 'scores' && !part && m === 'PUT') {
     const b = await req.json().catch(() => ({}));
     const known = n === 'final' || (/^\d{1,3}$/.test(n || '') && Number(n) < book.chapter_count);
     if (!known || !int(b.score) || !int(b.total) || !b.total || b.total > 100 || b.score > b.total || !int(b.best) || b.best > 100 || !int(b.at))
       return json({ error: 'Bad score' }, 400);
+    if (stale(b)) return changed();
     await db.prepare(`INSERT INTO scores (user_id, book_id, quiz, score, total, best, updated_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(user_id, book_id, quiz) DO UPDATE SET best = max(best, excluded.best),
         score = CASE WHEN excluded.updated_at >= updated_at THEN excluded.score ELSE score END,
@@ -251,6 +342,7 @@ export async function handle(req, env, user) {
     const b = await req.json().catch(() => ({}));
     if (!int(b.chapter) || b.chapter >= book.chapter_count || !(b.position >= 0 && b.position <= 1) || !int(b.at))
       return json({ error: 'Bad progress' }, 400);
+    if (stale(b)) return changed();
     await db.prepare(`INSERT INTO listening (user_id, book_id, chapter_idx, position, updated_at) VALUES (?,?,?,?,?)
       ON CONFLICT(user_id, book_id) DO UPDATE SET chapter_idx = excluded.chapter_idx, position = excluded.position, updated_at = excluded.updated_at
       WHERE excluded.updated_at >= listening.updated_at`).bind(user, id, b.chapter, b.position, Math.min(b.at, Date.now())).run();
@@ -261,6 +353,7 @@ export async function handle(req, env, user) {
     const b = await req.json().catch(() => ({}));
     if (!int(b.chapter) || b.chapter >= book.chapter_count || !(b.position >= 0 && b.position <= 1) || !int(b.at))
       return json({ error: 'Bad progress' }, 400);
+    if (stale(b)) return changed();
     // Newest timestamp wins, so a late offline sync cannot rewind the reader
     const at = Math.min(b.at, Date.now());
     await db.batch([

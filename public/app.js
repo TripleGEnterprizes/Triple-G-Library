@@ -6,6 +6,7 @@ import { makeAudio, VOICES } from './audio.js';
 import * as offline from './offline.js';
 import * as outbox from './outbox.js';
 import * as course from './course.js';
+import { openPages, warmViewer } from './pages.js';
 import { percent, teachable } from './percent.js';
 import { find } from './search.js';
 
@@ -13,6 +14,7 @@ const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 let clerk, user, books = [], downloaded = new Set(), tab = 'mine';
+const typeName = k => ({ course: 'Course', story: 'Story' })[k] || 'Book';
 const noConnection = () => Object.assign(new Error('No connection. Reconnect to do this.'), { offline: true });
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { return null; } };
 
@@ -40,7 +42,7 @@ async function fresh(request, saved) {
 
 function show(id) { for (const s of ['list', 'add', 'reader']) $('#' + s).hidden = s !== id; }
 async function open(name) {
-  sync();
+  sync(); endRebuild(); closePages(true);
   tab = name; say('');
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.tab === name));
   if (name === 'add') return show('add');
@@ -68,7 +70,7 @@ function bookCard(b) {
   const reading = b.chapter_idx != null;
   const status = reading ? `Chapter ${b.chapter_idx + 1} of ${b.chapter_count}` : b.chapter_count ? `${b.chapter_count} chapters` : 'Upload not finished: add the same PDF again';
   const info = el('div', {}, el('h3', { textContent: b.title }),
-    el('p', { className: 'note', textContent: [b.author, b.kind === 'course' ? 'Course' : ''].filter(Boolean).join(', ') }),
+    el('p', { className: 'note', textContent: [b.author, b.kind === 'book' ? '' : typeName(b.kind)].filter(Boolean).join(', ') }),
     el('p', { className: 'note', textContent: [status, downloaded.has(b.id) ? 'downloaded' : ''].filter(Boolean).join(', ') }));
   if (b.chapter_count && (reading || b.percent)) info.append(el('p', { className: 'note', textContent: `${b.percent || 0}% complete` }),
     el('progress', { max: 100, value: b.percent || 0, ariaLabel: `${b.title}: ${b.percent || 0}% complete` }));
@@ -91,7 +93,7 @@ function emptyShelf(total) {
 }
 
 // ---- Import ----
-let imported, job;
+let imported, job, rebuilding;
 function chapterRow(c) {
   const preview = el('div', { className: 'preview', hidden: true });
   const start = el('input', { type: 'number', value: c.start + 1, min: 1, max: imported.pages.length, ariaLabel: 'Start page', required: true });
@@ -115,9 +117,9 @@ function chapterRow(c) {
   return li;
 }
 const duration = s => s == null ? '' : s < 90 ? 'about a minute left' : `about ${Math.round(s / 60)} minutes left`;
-$('#file').onchange = run(async () => {
-  const file = $('#file').files[0]; if (!file) return;
-  job?.abort(); const mine = job = new AbortController();
+$('#file').onchange = run(async () => { const file = $('#file').files[0]; if (file) await importFile(file); });
+async function importFile(file) {
+  job?.abort(); const mine = job = new AbortController(), again = rebuilding;
   $('#review').hidden = true; imported = null;
   if (file.size > 95 * 1024 * 1024) return say('PDF must be under 95 MB.');
   $('#bar').hidden = false; say('Reading the PDF…');
@@ -138,6 +140,7 @@ $('#file').onchange = run(async () => {
     const pages = cleanPages(raw);
     if (!pages.flat().join('').trim()) return say('No readable text was found in this PDF.');
     const { chapters, method } = detectChapters(pages, pdf.outline, all);
+    if (mine.signal.aborted) return;
     imported = { file, pages, side, all, hash: pdf.hash };
     const at = readContents(all);
     $('#cfrom').value = at.first < 0 ? '' : at.first + 1; $('#cto').value = at.first < 0 ? '' : at.end + 1;
@@ -149,12 +152,47 @@ $('#file').onchange = run(async () => {
     $('#review').hidden = false; say('');
   } catch (e) {
     if (!mine.signal.aborted) throw e;
-    say('Stopped. Choose the same PDF again to continue where you left off.');
+    say(again ? 'Stopped. Rebuild again to continue where you left off.' : 'Stopped. Choose the same PDF again to continue where you left off.');
   } finally {
     await pdf?.close();
     if (job === mine) { $('#bar').hidden = true; $('#cancel').hidden = true; $('#file').disabled = false; $('#file').value = ''; }
   }
+}
+// ---- Rebuilding a saved book from its stored PDF ----
+function endRebuild() {
+  if (!rebuilding) return;
+  rebuilding = null; job?.abort(); imported = null;
+  $('#review').hidden = $('#rebuildhead').hidden = true; $('#drop').hidden = $('#names').hidden = false;
+  $('#title').required = true; $('#savebook').textContent = 'Save to library';
+}
+$('#rebuild').onclick = run(async () => {
+  if (making) return say('Wait for the audio to finish, or stop it, before rebuilding.');
+  const book = current, mine = rebuilding = { id: book.id, kind: book.kind, title: book.title };
+  saveNote(); if (audioUrl) saveListen(); stopAudio(); closePages(true); ready = false;
+  job?.abort(); $('#review').hidden = true; show('add'); scrollTo(0, 0);
+  $('#drop').hidden = $('#names').hidden = true; $('#rebuildhead').hidden = false; $('#title').required = false;
+  $('#rebuildtitle').textContent = `Rebuild "${book.title}"`; $('#savebook').textContent = 'Replace chapters';
+  say('Getting the saved PDF…');
+  const blob = await offline.pdf(user, book.id).catch(() => null) || await api(`books/${book.id}/pdf`, { blob: true });
+  if (rebuilding !== mine) return;
+  await importFile(new File([blob], 'book.pdf', { type: 'application/pdf' }));
+  if (rebuilding === mine) $('#type').value = mine.kind;
 });
+$('#rebuildback').onclick = run(async () => { const { id } = rebuilding; endRebuild(); await read(id); });
+async function replaceChapters(list) {
+  const { id, kind, title } = rebuilding, { hash } = imported, newKind = $('#type').value, rev = crypto.randomUUID().replaceAll('-', '').slice(0, 20);
+  for (const [i, c] of list.entries()) {
+    say(`Saving chapter ${i + 1} of ${list.length}…`);
+    await api(`books/${id}/draft/${rev}/${i}`, { method: 'PUT', body: { text: c.text, side: c.side } });
+    $('#bar').value = (i + 1) / list.length;
+  }
+  say('Replacing the chapters…');
+  await sync(); // changes still waiting belong to the old chapters, so send them first
+  await api(`books/${id}/rebuild`, { method: 'POST', body: { rev, chapters: list.map(c => ({ title: c.title, startPage: c.start + 1, endPage: c.end + 1, chars: c.text.length })) } });
+  if (newKind !== kind) await api('books/' + id, { method: 'PATCH', body: { kind: newKind } });
+  await forget(hash);
+  endRebuild(); await read(id); say(`"${title}" was rebuilt: ${list.length} chapters.`);
+}
 $('#cancel').onclick = () => { job?.abort(); say('Stopping after the current page…'); };
 addEventListener('beforeunload', e => { if (!$('#cancel').hidden) e.preventDefault(); });
 // Works for any layout: show the Contents lines and let the reader tick the chapters
@@ -189,6 +227,7 @@ $('#review').onsubmit = async ev => {
     .map(c => ({ ...c, text: chapterText(imported.pages, c), side: chapterText(imported.side, c) })).filter(c => c.text);
   const button = ev.submitter; button.disabled = true; $('#bar').hidden = false; $('#bar').value = 0;
   try {
+    if (rebuilding) return await replaceChapters(list);
     say('Uploading the PDF…');
     const { id } = await api('books', { method: 'POST', body: { title: $('#title').value, author: $('#author').value, kind: $('#type').value, fileHash: imported.hash } });
     await api(`books/${id}/pdf`, { method: 'PUT', raw: imported.file });
@@ -211,7 +250,10 @@ const player = $('#audio');
 const sidePref = () => pref('sidenotes') === 'end';
 const path = (what, i = chapterIdx) => `books/${current.id}/${what}${['progress', 'listening'].includes(what) ? '' : '/' + i}`;
 const later = () => { clearTimeout(timer); timer = setTimeout(sync, 1500); };
-const listenKey = () => `listen:${user}:${current.id}:${chapterIdx}`;
+const listenKey = () => `listen:${user}:${current.id}:${current.revision ? `r${current.revision}:` : ''}${chapterIdx}`;
+// Changes carry the chapter version they were made against
+const change = (p, method, body = {}) => outbox.add(p, method, { ...body, rev: current.revision || 0 });
+const sameChapters = (body, book) => (body?.rev || 0) === (book.revision || 0);
 const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress, lessons: current.lessons, scores: current.scores, listening: current.listening }).catch(() => {});
 // Where the chapter text starts, and how far it scrolls
 function textSpan() {
@@ -221,25 +263,27 @@ function textSpan() {
 function drawOverall() {
   const value = percent({ ...current, progress: current.progress });
   $('#overallbar').value = value;
-  $('#overalltext').textContent = `${current.kind === 'course' ? 'Course' : 'Book'} ${value}% complete`;
+  $('#overalltext').textContent = `${typeName(current.kind)} ${value}% complete`;
 }
 function remember(heard) {
   if (!current || !ready || $('#reader').hidden && player.paused) return;
   // While listening, the place in the audio counts; otherwise the place in the chapter text
   const [top, length] = textSpan();
   const position = Math.min(1, Math.max(0, (heard ?? (length > 0 ? (scrollY - top) / length : 0)) || 0)), at = Date.now();
-  outbox.add(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
+  change(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
   current.progress = { chapter_idx: chapterIdx, position, updated_at: at };
   drawOverall(); later();
 }
 const chapterName = c => `${current.done.includes(c.idx) ? '✓ ' : ''}${current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
 async function loadBook(id) {
   const book = await fresh(() => api('books/' + id), () => offline.book(user, id));
+  const copy = clerk && await offline.book(user, id).catch(() => null);
+  if (offline.outdated(copy, book)) { await offline.remove(user, id); downloaded.delete(id); say('The chapters were rebuilt. Download the book again to read it offline.'); }
   const waiting = outbox.pending();
-  book.done ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {};
+  book.done ||= []; book.art ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {};
   for (const [p, op] of Object.entries(waiting)) { // show changes that have not reached the server yet
     const [, bid, what, i] = p.split('/');
-    if (bid !== id) continue;
+    if (bid !== id || !sameChapters(op.body, book)) continue;
     if (what === 'notes') book.notes[i] = op.body.body;
     if (what === 'scores') book.scores[i] = op.body;
     if (what === 'done') book.done = book.done.filter(n => n !== Number(i)).concat(op.method === 'PUT' ? Number(i) : []);
@@ -248,7 +292,7 @@ async function loadBook(id) {
   return book;
 }
 async function loadChapter(i, position = 0) {
-  saveNote();
+  saveNote(); closePages();
   if (audioUrl && !player.ended) pref(listenKey(), `${player.currentTime},${Date.now()}`);
   ready = false; stopAudio(); chapterIdx = i; $('#chapter').value = i; $('#text').textContent = 'Loading…';
   const id = current.id;
@@ -258,7 +302,7 @@ async function loadChapter(i, position = 0) {
   $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
-  drawModule(); drawOverall(); drawLesson(); drawTest(); drawListen();
+  drawModule(); drawOverall(); drawLesson(); drawTest(); drawListen(); drawPages(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
   const [top, length] = textSpan();
   scrollTo(0, position > 0.001 ? top + position * Math.max(0, length) : 0); ready = true;
   if (audioUrl == null) remember(position);
@@ -266,15 +310,17 @@ async function loadChapter(i, position = 0) {
 async function read(id) {
   await sync(); say('');
   current = await loadBook(id);
+  $('#manage').hidden = !current.canDelete || !clerk; $('#manage').open = false; $('#newtype').value = current.kind;
   downloaded = new Set((await offline.books(user).catch(() => [])).map(b => b.id));
   $('#booktitle').textContent = current.title;
   $('#chapter').replaceChildren(...current.chapters.map(c => new Option(chapterName(c), c.idx)));
   show('reader'); drawDownload();
-  const local = outbox.pending()[`books/${id}/progress`]?.body, saved = current.progress;
+  const waitingFor = what => { const b = outbox.pending()[`books/${id}/${what}`]?.body; return sameChapters(b, current) ? b : undefined; };
+  const local = waitingFor('progress'), saved = current.progress;
   if (local && (!saved || local.at > saved.updated_at)) current.progress = { chapter_idx: local.chapter, position: local.position, updated_at: local.at };
   resetAsk();
   const p = local && (!saved || local.at > saved.updated_at) ? local : saved && { chapter: saved.chapter_idx, position: saved.position };
-  const heard = outbox.pending()[`books/${id}/listening`]?.body, kept = current.listening;
+  const heard = waitingFor('listening'), kept = current.listening;
   heardElsewhere = heard && (!kept || heard.at > kept.updated_at) ? heard : kept && { chapter: kept.chapter_idx, position: kept.position, at: kept.updated_at };
   await loadChapter(p?.chapter ?? 0, p?.position ?? 0);
 }
@@ -287,7 +333,7 @@ function saveNote() {
   noteDirty = false;
   const body = $('#note').value;
   current.notes[chapterIdx] = body;
-  outbox.add(path('notes'), 'PUT', { body, at: Date.now() }); keepState();
+  change(path('notes'), 'PUT', { body, at: Date.now() }); keepState();
   $('#notestate').textContent = navigator.onLine ? 'Saved' : 'Saved on this device. It will sync later.';
   later();
 }
@@ -307,7 +353,7 @@ function drawModule() {
 $('#donebtn').onclick = () => {
   const done = current.done.includes(chapterIdx);
   current.done = done ? current.done.filter(n => n !== chapterIdx) : [...current.done, chapterIdx];
-  outbox.add(path('done'), done ? 'DELETE' : 'PUT'); keepState(); drawModule(); drawOverall(); later();
+  change(path('done'), done ? 'DELETE' : 'PUT'); keepState(); drawModule(); drawOverall(); later();
 };
 
 // ---- Lessons, quizzes and the course test ----
@@ -315,7 +361,7 @@ const writing = new Set();
 function saveScore(key, score, total) {
   const percent = Math.round(score / total * 100), best = Math.max(percent, current.scores[key]?.best || 0);
   const entry = current.scores[key] = { score, total, best };
-  outbox.add(`books/${current.id}/scores/${key}`, 'PUT', { ...entry, at: Date.now() }); keepState(); later();
+  change(`books/${current.id}/scores/${key}`, 'PUT', { ...entry, at: Date.now() }); keepState(); later();
   return entry;
 }
 function drawLesson() {
@@ -404,6 +450,98 @@ $('#askform').onsubmit = run(async ev => {
   finally { $('#askbtn').disabled = false; }
 });
 
+// ---- Pages from the PDF (courses and technical books) ----
+let pdfView, pageNo = 1, pageRun = 0;
+function closePages(release) {
+  pageRun++; $('#pages').open = false; $('#pageview').hidden = true; $('#pagenote').textContent = '';
+  if (release && pdfView) { pdfView.close(); pdfView = null; }
+}
+const range = () => { const c = current.chapters[chapterIdx]; return [c.start_page || 1, c.end_page || c.start_page || 1]; };
+function drawPages() { $('#pages').hidden = current.kind === 'story' || !current.chapters[chapterIdx].start_page; }
+async function showPage(n) {
+  const [first, last] = range();
+  pageNo = Math.min(last, Math.max(first, n));
+  $('#pagenote').textContent = `PDF page ${pageNo}. This chapter covers pages ${first} to ${last}.`;
+  $('#prevpage').disabled = pageNo <= first; $('#nextpage').disabled = $('#nextpic').disabled = pageNo >= last;
+  $('#pagecanvas').ariaLabel = `PDF page ${pageNo}`;
+  $('#pageview').hidden = false; $('#pagebox').scrollTo(0, 0);
+  await pdfView.draw(pageNo, $('#pagecanvas'), $('#pagebox').clientWidth || 360);
+}
+$('#pages').ontoggle = run(async () => {
+  if (!$('#pages').open || !$('#pageview').hidden) return;
+  const book = current, mine = ++pageRun;
+  try {
+    if (pdfView?.book !== book.id) {
+      $('#pagenote').textContent = 'Getting the PDF. Large books take a moment the first time.';
+      const blob = await offline.pdf(user, book.id).catch(() => null) || await api(`books/${book.id}/pdf`, { blob: true });
+      const opened = await openPages(blob);
+      if (mine !== pageRun) return opened.close();
+      pdfView?.close(); pdfView = { ...opened, book: book.id };
+    }
+    await showPage(range()[0]);
+  } catch (e) { if (mine === pageRun) $('#pagenote').textContent = `The pages could not be shown. ${e.message}`; }
+});
+$('#prevpage').onclick = run(() => showPage(pageNo - 1));
+$('#nextpage').onclick = run(() => showPage(pageNo + 1));
+$('#nextpic').onclick = run(async () => {
+  const mine = pageRun, [, last] = range();
+  $('#nextpic').disabled = true; $('#pagenote').textContent = 'Looking for the next picture…';
+  for (let n = pageNo + 1; n <= last; n++) {
+    const found = await pdfView.hasPicture(n);
+    if (mine !== pageRun) return;
+    if (found) return showPage(n);
+  }
+  await showPage(pageNo); $('#pagenote').textContent = 'No more pictures found in this chapter. Drawings made of lines may not be detected.';
+});
+$('#zoom').onclick = () => {
+  const on = $('#pagebox').classList.toggle('zoomed');
+  $('#zoom').textContent = on ? 'Zoom out' : 'Zoom in'; $('#zoom').setAttribute('aria-pressed', on);
+};
+
+// ---- Story artwork ----
+let artUrl;
+async function drawArt() {
+  const book = current, i = chapterIdx, here = () => current === book && chapterIdx === i;
+  if (artUrl) { URL.revokeObjectURL(artUrl); artUrl = null; }
+  const has = book.art.includes(i), story = book.kind === 'story' && book.chapters[i].title !== 'Front matter';
+  $('#artimage').hidden = true; $('#artimage').removeAttribute('src');
+  $('#drawart').hidden = has || !clerk; $('#drawart').disabled = false;
+  $('#delart').hidden = !has || !clerk || !book.canDelete;
+  $('#art').hidden = !story || !has && !clerk;
+  $('#artnote').textContent = '';
+  if (!story || !has) return;
+  $('#artnote').textContent = 'Loading artwork…';
+  const blob = await offline.art(user, book.id, i).catch(() => null) || await api(`books/${book.id}/art/${i}`, { blob: true });
+  if (!here()) return;
+  artUrl = URL.createObjectURL(blob); $('#artimage').src = artUrl; $('#artimage').hidden = false;
+  $('#artnote').textContent = 'AI artwork. It is decoration, not part of the book, and may not match the story.';
+}
+$('#drawart').onclick = async () => {
+  const book = current, i = chapterIdx, here = () => current === book && chapterIdx === i;
+  $('#drawart').disabled = true; $('#artnote').textContent = 'Drawing. This takes a few seconds.';
+  try {
+    await api(`books/${book.id}/art/${i}`, { method: 'POST' });
+    book.art.push(i);
+    if (here()) await drawArt();
+  } catch (e) { if (here()) { $('#artnote').textContent = e.message; $('#drawart').disabled = false; } }
+};
+$('#delart').onclick = run(async () => {
+  if (!confirm('Remove this artwork for everyone?')) return;
+  const book = current, i = chapterIdx;
+  await api(`books/${book.id}/art/${i}`, { method: 'DELETE' });
+  await offline.dropArt(user, book.id, i);
+  book.art = book.art.filter(n => n !== i);
+  if (current === book && chapterIdx === i) await drawArt();
+});
+$('#newtype').onchange = run(async () => {
+  const kind = $('#newtype').value;
+  try { await api('books/' + current.id, { method: 'PATCH', body: { kind } }); }
+  catch (e) { $('#newtype').value = current.kind; throw e; }
+  current.kind = kind; offline.keepState(user, current.id, { kind }).catch(() => {});
+  await loadChapter(chapterIdx, current.progress?.chapter_idx === chapterIdx ? current.progress.position : 0);
+  say(`This is now listed as a ${typeName(kind).toLowerCase()}.`);
+});
+
 // ---- Listening ----
 function stopAudio() {
   player.pause(); player.removeAttribute('src'); player.load();
@@ -446,7 +584,7 @@ function saveListen() {
   const at = Date.now(), position = Math.min(1, player.currentTime / player.duration);
   pref(listenKey(), `${player.currentTime},${at}`);
   current.listening = { chapter_idx: chapterIdx, position, updated_at: at };
-  outbox.add(path('listening'), 'PUT', { chapter: chapterIdx, position, at }); remember(position); keepState();
+  change(path('listening'), 'PUT', { chapter: chapterIdx, position, at }); remember(position); keepState();
 }
 player.ontimeupdate = () => { if (!player.paused && Date.now() - lastSaved > 5000) { lastSaved = Date.now(); saveListen(); } };
 player.onpause = () => { if (!player.ended) saveListen(); };
@@ -490,6 +628,7 @@ async function create(bookId, title, list) {
   const job = making = new AbortController(), voice = $('#voice').value, fast = $('#fast').checked && !$('#fastpick').hidden;
   const status = t => { $('#jobtext').textContent = t; };
   $('#job').hidden = false; $('#jobbar').value = 0; $('#jobstop').textContent = 'Stop';
+  let revision;
   const made = [], name = c => `${current?.id === bookId && current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
   const names = list.map(name);
   try {
@@ -497,6 +636,9 @@ async function create(bookId, title, list) {
       const label = `"${title}", ${names[n]} (${n + 1} of ${list.length})`;
       status(`${label}. Preparing…`);
       const latest = await api('books/' + bookId);
+      revision ??= latest.revision;
+      const rebuilt = () => new Error('The chapters were rebuilt, so this list is out of date. Start again.');
+      if (latest.revision !== revision) throw rebuilt();
       if (!latest.chapters[c.idx]?.audio) {
         const { text } = await api(`books/${bookId}/chapters/${c.idx}`);
         const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, fast, signal: job.signal, onProgress: p => {
@@ -506,6 +648,7 @@ async function create(bookId, title, list) {
         } });
         if (result.blob.size > 95 * 1024 * 1024) throw new Error(`"${c.title}" is too long to save as one audio file. Split it into smaller chapters.`);
         status(`${label}. Saving…`);
+        if ((await api('books/' + bookId)).revision !== revision) throw rebuilt();
         try { await api(`books/${bookId}/chapters/${c.idx}/audio`, { method: 'PUT', raw: result.blob, type: 'audio/mpeg' }); }
         catch (e) { if (e.status !== 409) throw e; } // someone else saved it first
         await result.forget();
@@ -533,7 +676,9 @@ $('#download').onclick = run(async () => {
   const id = current.id, title = current.title, button = $('#download'); button.disabled = true;
   try {
     await sync();
+    if (current.kind !== 'story') await warmViewer().catch(() => {});
     await offline.save(user, id, {
+      pdf: () => api(`books/${id}/pdf`, { blob: true }), art: i => api(`books/${id}/art/${i}`, { blob: true }),
       book: () => api('books/' + id), chapter: i => api(`books/${id}/chapters/${i}`), audio: i => api(`books/${id}/chapters/${i}/audio`, { blob: true }),
     }, f => { button.textContent = `Downloading ${Math.round(f * 100)}%`; });
     downloaded.add(id); say(`"${title}" is downloaded. You can read it without a connection.`);
@@ -550,7 +695,7 @@ $('#sidemode').onchange = () => {
 };
 $('#chapter').onchange = run(() => loadChapter(Number($('#chapter').value)));
 $('#next').onclick = run(() => loadChapter(chapterIdx + 1));
-$('#back').onclick = run(() => { saveNote(); if (audioUrl) saveListen(); else remember(); keepState(); stopAudio(); ready = false; return open(tab); });
+$('#back').onclick = run(() => { saveNote(); if (audioUrl) saveListen(); else remember(); keepState(); stopAudio(); ready = false; show('list'); return open(tab); });
 addEventListener('scroll', () => { if (!$('#reader').hidden && player.paused) remember(); }, { passive: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) keepState(); });
 addEventListener('pagehide', () => { saveNote(); saveListen(); });

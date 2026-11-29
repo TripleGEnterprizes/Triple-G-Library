@@ -1,13 +1,18 @@
-const V = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const ROOT = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';
+export const PDF_OPTIONS = { isEvalSupported: false, standardFontDataUrl: ROOT + 'standard_fonts/', cMapUrl: ROOT + 'cmaps/', cMapPacked: true };
+export async function library() {
+  const lib = await import(ROOT + 'build/pdf.min.mjs');
+  lib.GlobalWorkerOptions.workerSrc = ROOT + 'build/pdf.worker.min.mjs';
+  return lib;
+}
 
 /** The caller must call close() when finished with the document. */
 export async function readPdf(file, onProgress) {
-  const lib = await import(V + 'pdf.min.mjs');
-  lib.GlobalWorkerOptions.workerSrc = V + 'pdf.worker.min.mjs';
+  const lib = await library();
   // Read the file once: phones can run out of memory holding several copies.
   let buffer = await file.arrayBuffer();
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(b => b.toString(16).padStart(2, '0')).join('');
-  const task = lib.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false });
+  const task = lib.getDocument({ data: new Uint8Array(buffer), ...PDF_OPTIONS });
   buffer = null;
   const doc = await task.promise;
   const pages = [];

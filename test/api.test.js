@@ -8,9 +8,9 @@ test('upload, share, progress and delete', async () => {
   try {
     // The Node proxy cannot pass a request stream to local R2; real Workers can.
     const r2 = env.FILES;
-    env.FILES = { list: o => r2.list(o), delete: k => r2.delete(k), get: k => r2.get(k),
+    env.FILES = { head: k => r2.head(k), list: o => r2.list(o), delete: k => r2.delete(k), get: k => r2.get(k),
       put: async (k, v, o) => r2.put(k, v instanceof ReadableStream ? await new Response(v).arrayBuffer() : v, o) };
-    for (const s of fs.readdirSync('migrations').sort().flatMap(f => fs.readFileSync('migrations/' + f, 'utf8').split('\n')).filter(l => l.startsWith('CREATE'))) await env.DB.prepare(s.replace(/;$/, '')).run();
+    for (const s of fs.readdirSync('migrations').sort().flatMap(f => fs.readFileSync('migrations/' + f, 'utf8').split('\n')).filter(l => /^(CREATE|ALTER)/.test(l))) await env.DB.prepare(s.replace(/;$/, '')).run();
     const call = async (user, method, path, body, headers) => {
       const r = await handle(new Request('http://x/api/' + path, { method, headers, body: body && (typeof body === 'string' ? body : JSON.stringify(body)) }), env, user);
       return { status: r.status, ...(await r.json()) };
@@ -84,6 +84,35 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u2', 'POST', `books/${id}/ask`, { question: 'Why?', passages: [{ chapter: 0, start: 0, end: 80 }] })).status, 429);
     assert.equal((await call('u1', 'POST', `books/${id}/lessons/0`)).status, 429);
     assert.equal(aiCalls, 1);
+    // Story artwork
+    assert.equal((await call('u2', 'POST', `books/${id}/art/0`)).status, 400);
+    assert.equal((await call('u2', 'PATCH', `books/${id}`, { kind: 'story' })).status, 403);
+    assert.equal((await call('u1', 'PATCH', `books/${id}`, { kind: 'story' })).status, 200);
+    await env.DB.prepare('UPDATE ai_use SET count = 0').run();
+    env.AI.run = async model => (model.includes('flux') ? { image: btoa('JPG') } : { response: 'A quiet road.' });
+    assert.equal((await call('u2', 'POST', `books/${id}/art/0`)).status, 201);
+    assert.equal(await (await handle(new Request(`http://x/api/books/${id}/art/0`), env, 'u2')).text(), 'JPG');
+    assert.deepEqual((await call('u2', 'GET', `books/${id}`)).art, [0]);
+
+    // Rebuild: chapter 0 splits in two, keeping notes; the unchanged text keeps its audio and artwork
+    const same = 'Words to learn. '.repeat(40), rev = 'abcdefgh1';
+    await call('u2', 'PUT', `books/${id}/notes/0`, { body: 'keep me', at: Date.now() });
+    await call('u2', 'PUT', `books/${id}/progress`, { chapter: 0, position: 0.5, at: Date.now() });
+    await env.DB.prepare('UPDATE chapters SET start_page = 1, end_page = 9').run();
+    assert.equal((await call('u2', 'PUT', `books/${id}/draft/${rev}/0`, { text: 'New opening' })).status, 403);
+    await call('u1', 'PUT', `books/${id}/draft/${rev}/0`, { text: 'New opening' });
+    const chapters = [{ title: 'Opening', startPage: 1, endPage: 2, chars: 11 }, { title: 'Rest', startPage: 3, endPage: 9, chars: same.length }];
+    assert.equal((await call('u1', 'POST', `books/${id}/rebuild`, { rev, chapters })).status, 400); // second chapter not staged
+    await call('u1', 'PUT', `books/${id}/draft/${rev}/1`, { text: same });
+    assert.equal((await call('u1', 'POST', `books/${id}/rebuild`, { rev, chapters })).status, 200);
+    const rebuilt = await call('u2', 'GET', `books/${id}`);
+    assert.deepEqual([rebuilt.revision, rebuilt.chapters.map(c => c.audio), rebuilt.art, rebuilt.notes, rebuilt.progress.chapter_idx], [1, [0, 1], [1], { 1: 'keep me' }, 1]);
+    assert.equal((await call('u2', 'GET', `books/${id}/chapters/0`)).text, 'New opening');
+    assert.equal(await (await handle(new Request(`http://x/api/books/${id}/chapters/1/audio`), env, 'u2')).text(), 'ID3');
+    assert.equal(await (await handle(new Request(`http://x/api/books/${id}/pdf`), env, 'u2')).text(), '%PDF');
+    assert.equal((await call('u2', 'PUT', `books/${id}/progress`, { chapter: 0, position: 0.1, at: Date.now() })).status, 400);
+    await call('u2', 'PUT', `books/${id}/notes/1`, { body: 'typed offline', at: Date.now() });
+    assert.equal((await call('u2', 'GET', `books/${id}`)).notes[1], 'keep me\n\ntyped offline');
     assert.equal((await call('u2', 'DELETE', `books/${id}`)).status, 403);
     assert.equal((await call('u1', 'DELETE', `books/${id}`)).status, 200);
     assert.equal((await env.FILES.list()).objects.length, 0);

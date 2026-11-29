@@ -74,3 +74,11 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 .answer { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; overflow-wrap: anywhere; }
 .answer details { margin-bottom: 8px; }
 .answer blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--accent); white-space: pre-line; }
+#pages, #art { margin-block: 12px 0; }
+#pagebox { overflow: auto; max-height: 75vh; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; -webkit-overflow-scrolling: touch; }
+#pagecanvas { display: block; width: 100%; height: auto; }
+#pagebox.zoomed #pagecanvas { width: 250%; max-width: none; }
+#art { margin-inline: 0; }
+#artimage { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto 8px; border-radius: 10px; }
+#manage { margin-top: 16px; }
+#manage label { margin-top: 10px; }
