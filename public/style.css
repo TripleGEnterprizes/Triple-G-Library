@@ -46,3 +46,13 @@ summary { cursor: pointer; font-weight: 700; }
 #sidenotes { border-left: 4px solid var(--gold); }
 #sidetext { white-space: pre-wrap; color: var(--muted); }
 @media (min-width: 700px) { #chapters input[type=text] { flex: 1 1 240px; } }
+.topright { display: flex; align-items: center; gap: 10px; }
+#reader .actions { margin: 0 0 12px; }
+#listen { margin-top: 12px; }
+audio { width: 100%; margin-bottom: 10px; }
+label.tick { display: flex; gap: 10px; font-weight: 400; align-items: flex-start; }
+label.tick input { width: 18px; height: 18px; margin-top: 3px; accent-color: var(--accent); flex: none; }
+textarea { width: 100%; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 10px; resize: vertical; margin-top: 6px; font-weight: 400; }
+#module progress { margin-bottom: 12px; }
+#job p { margin: 0 0 8px; }
+#job progress { margin-bottom: 10px; }

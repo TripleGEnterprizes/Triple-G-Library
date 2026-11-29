@@ -1,13 +1,13 @@
-# Triple G Library: step one
-Sign-in, My Library / All Books, PDF import, chapter review, reading progress.
+# Triple G Library
+Sign-in, My Library / All Books, PDF import, chapter review, reading, audio, offline use, notes and course modules.
 
 ## Deploying
 Cloudflare Workers Builds deploys the `main` branch of this repository.
 Build command: none. Deploy command: `npx wrangler deploy`. Worker name: `triple-g-library`.
 
 In Clerk, keep sign-up in Restricted mode (invite only). The app needs no secret key.
-`npm test` runs the tests. For local development apply `migrations/0001_init.sql` with
-`npx wrangler d1 execute triple-g-library --local --file migrations/0001_init.sql`.
+`npm test` runs the tests. Apply any new file in `migrations/` to the database before publishing code that needs it:
+`npx wrangler d1 execute triple-g-library --remote --file migrations/<file>` (use `--local` for development).
 
 ## Look
 `public/theme.css` is the shared Triple G theme (from Triple G Suite). Copy it unchanged into other apps; app-only rules go in `style.css`.
@@ -19,5 +19,14 @@ On the review screen you can rename sections, change start pages, remove or add 
 Recognised in the browser (English only). Finished pages are saved on the device until the book is uploaded.
 Text in the page margins is kept apart as side notes. Chapters come from the Contents page when there is one.
 
+## Audio
+The reader's own device makes the audio with the Kokoro voice (about 90 MB on first use), one chapter at a time,
+and saves each finished chapter as an MP3 (95 MB limit) that everyone can play. Stopped work resumes.
+
+## Offline
+Install from the app, then use "Download for offline" on a book. Progress, notes and finished modules sync when
+the connection returns. Signing out removes downloads from the device. Raise `CACHE` in `public/sw.js` only if
+old saved files must be thrown away; new files should be added to its `SHELL` list.
+
 ## Not yet included
-Audio, offline use and install button, courses and notes.
+Course lessons and quizzes.

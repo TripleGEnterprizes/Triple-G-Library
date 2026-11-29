@@ -4,22 +4,25 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Triple G Library</title>
 <link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#EEF1EC" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#080C0B" media="(prefers-color-scheme: dark)">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="app">
-<header class="top"><h1 class="brand"><img class="logo" src="icon-192.png" alt=""><span>Triple G <span class="accent">Library</span></span></h1><div id="user"></div></header>
+<header class="top"><h1 class="brand"><img class="logo" src="icon-192.png" alt=""><span>Triple G <span class="accent">Library</span></span></h1><div class="topright"><button type="button" class="btn" id="install" hidden>Install</button><div id="user"></div></div></header>
 <main>
   <p id="msg" class="msg" role="status">Loading…</p>
+  <button type="button" class="btn" id="reconnect" hidden>Connection is back. Reconnect</button>
   <div id="signin"></div>
   <div id="app" hidden>
     <nav class="tabs"><button data-tab="mine">My Library</button><button data-tab="all">All Books</button><button data-tab="add">Add PDF</button></nav>
+    <div class="card" id="job" hidden><p id="jobtext" role="status"></p><progress id="jobbar" max="1" value="0"></progress><button type="button" class="btn" id="jobstop">Stop</button></div>
     <section id="list">
       <div class="filters"><input id="search" type="search" placeholder="Search title or author" aria-label="Search title or author">
         <select id="kind" aria-label="Type"><option value="">Books and courses</option><option value="book">Books</option><option value="course">Courses</option></select></div>
@@ -52,10 +55,27 @@
     <section id="reader" hidden>
       <button class="btn link" id="back">Back to library</button>
       <h2 id="booktitle"></h2>
+      <div class="actions"><button type="button" class="btn" id="download">Download for offline</button><button type="button" class="btn link" id="undownload" hidden>Remove download</button></div>
       <select id="chapter" aria-label="Chapter"></select>
+      <div class="card" id="listen">
+        <h3>Listen</h3>
+        <p class="note" id="listennote"></p>
+        <button type="button" class="btn primary" id="loadaudio" hidden>Play audio</button>
+        <div id="player" hidden><audio id="audio" controls preload="metadata"></audio>
+          <label>Speed <select id="speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label></div>
+        <details id="make"><summary>Create audio</summary>
+          <p class="note">Your device makes the audio. The first time downloads the voice (about 90 MB). Long books take hours, so a computer works best. Everyone can listen once a chapter is saved.</p>
+          <label>Voice <select id="voice"></select></label>
+          <label class="tick" id="fastpick" hidden><input type="checkbox" id="fast"> Use the graphics chip (larger first download, about 330 MB)</label>
+          <div class="actions"><button type="button" class="btn primary" id="makeone">This chapter</button><button type="button" class="btn" id="makeall">All remaining chapters</button></div>
+        </details>
+        <button type="button" class="btn link danger" id="delaudio" hidden>Delete this chapter's audio</button>
+      </div>
       <label id="sidepick" hidden>Side notes <select id="sidemode"><option value="off">Off</option><option value="end">End of chapter</option></select></label>
       <article id="text" class="card"></article>
       <section id="sidenotes" class="card" hidden><h3>Side notes</h3><div id="sidetext"></div></section>
+      <div class="card" id="module" hidden><p class="note" id="modulecount"></p><progress id="modules" max="1" value="0" aria-label="Course progress"></progress><button type="button" class="btn big" id="donebtn">Mark module complete</button></div>
+      <div class="card"><label for="note">My notes (only you can see these)</label><textarea id="note" rows="5" maxlength="20000"></textarea><p class="note" id="notestate" role="status"></p></div>
       <button class="btn primary big" id="next">Next chapter</button>
     </section>
   </div>

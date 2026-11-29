@@ -2,31 +2,56 @@ import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText } from './chapters.js';
 import { recognise, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
+import { makeAudio, VOICES } from './audio.js';
+import * as offline from './offline.js';
+import * as outbox from './outbox.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-let clerk, books = [], tab = 'mine';
+let clerk, user, books = [], downloaded = new Set(), tab = 'mine';
+const noConnection = () => Object.assign(new Error('No connection. Reconnect to do this.'), { offline: true });
+const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { return null; } };
 
-async function api(path, { method = 'GET', body, raw } = {}) {
-  const headers = { authorization: `Bearer ${await clerk.session.getToken()}` };
-  if (body) headers['content-type'] = 'application/json';
-  if (raw) headers['content-type'] = 'application/pdf';
-  const r = await fetch('/api/' + path, { method, headers, body: raw || (body && JSON.stringify(body)) });
+async function api(path, { method = 'GET', body, raw, type, blob } = {}) {
+  if (!clerk) throw noConnection();
+  let r;
+  try {
+    const headers = { authorization: `Bearer ${await clerk.session.getToken()}` };
+    if (body) headers['content-type'] = 'application/json';
+    if (raw) headers['content-type'] = type;
+    r = await fetch('/api/' + path, { method, headers, body: raw || (body && JSON.stringify(body)) });
+    if (blob && r.ok) return await r.blob();
+  } catch { throw noConnection(); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: r.status });
   return data;
 }
 const run = fn => (...a) => Promise.resolve(fn(...a)).catch(e => say(e.message));
+const sync = () => outbox.flush((path, op) => api(path, { method: op.method, body: op.body }));
+// Try the server first; use the downloaded copy when there is no connection
+async function fresh(request, saved) {
+  try { return await request(); }
+  catch (e) { const copy = e.offline && await saved(); if (copy) return copy; throw e; }
+}
 
 function show(id) { for (const s of ['list', 'add', 'reader']) $('#' + s).hidden = s !== id; }
 async function open(name) {
-  await flush();
+  sync();
   tab = name; say('');
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.tab === name));
   if (name === 'add') return show('add');
   show('list'); books = []; $('#books').replaceChildren(el('li', { className: 'note', textContent: 'Loading books…' }));
-  books = (await api('books?scope=' + name)).books; draw();
+  const saved = await offline.books(user).catch(() => []);
+  downloaded = new Set(saved.map(b => b.id));
+  try { books = (await api('books?scope=' + name)).books; }
+  catch (e) {
+    if (!e.offline) throw e;
+    say('You are offline. Showing downloaded books.');
+    books = saved.map(m => { const p = outbox.pending()[`books/${m.id}/progress`]?.body || m.progress;
+      return { ...m, chapter_count: m.chapters.length, chapter_idx: p ? p.chapter ?? p.chapter_idx : null, owned: 1, canDelete: false }; });
+  }
+  draw();
 }
 
 function draw() {
@@ -40,7 +65,7 @@ function bookCard(b) {
   const status = reading ? `Chapter ${b.chapter_idx + 1} of ${b.chapter_count}` : b.chapter_count ? `${b.chapter_count} chapters` : 'Upload not finished: add the same PDF again';
   const info = el('div', {}, el('h3', { textContent: b.title }),
     el('p', { className: 'note', textContent: [b.author, b.kind === 'course' ? 'Course' : ''].filter(Boolean).join(', ') }),
-    el('p', { className: 'note', textContent: status }));
+    el('p', { className: 'note', textContent: [status, downloaded.has(b.id) ? 'downloaded' : ''].filter(Boolean).join(', ') }));
   if (reading) info.append(el('progress', { max: b.chapter_count, value: b.chapter_idx + 1, ariaLabel: 'Reading progress' }));
   const actions = el('div', { className: 'actions' });
   const action = (text, style, onclick) => actions.append(el('button', { className: `btn ${style}`, textContent: text, onclick: run(onclick) }));
@@ -175,71 +200,275 @@ $('#review').onsubmit = async ev => {
 };
 
 // ---- Reader and progress ----
-let current, timer, ready = false;
-const sidePref = () => { try { return localStorage.getItem('sidenotes') === 'end'; } catch { return false; } };
-const key = () => `progress:${clerk.user.id}`;
-const queue = () => { try { return JSON.parse(localStorage.getItem(key())) || {}; } catch { return {}; } };
-const store = q => { try { localStorage.setItem(key(), JSON.stringify(q)); } catch {} };
-async function flush() {
-  for (const [id, p] of Object.entries(queue())) {
-    try { await api(`books/${id}/progress`, { method: 'PUT', body: p }); }
-    catch (e) { if (e.status !== 400 && e.status !== 404) continue; }
-    const q = queue(); if (q[id]?.at === p.at) { delete q[id]; store(q); }
-  }
-}
-function remember() {
-  if (!current || !ready || $('#reader').hidden) return;
+let current, chapterIdx = 0, timer, ready = false, audioUrl, heardElsewhere;
+const player = $('#audio');
+const sidePref = () => pref('sidenotes') === 'end';
+const path = (what, i = chapterIdx) => `books/${current.id}/${what}${what === 'progress' ? '' : '/' + i}`;
+const later = () => { clearTimeout(timer); timer = setTimeout(sync, 1500); };
+const listenKey = () => `listen:${user}:${current.id}:${chapterIdx}`;
+const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress }).catch(() => {});
+function remember(heard) {
+  if (!current || !ready || $('#reader').hidden && player.paused) return;
   const max = document.documentElement.scrollHeight - innerHeight;
-  const q = queue();
-  q[current.id] = { chapter: Number($('#chapter').value), position: max > 0 ? Math.min(1, Math.max(0, scrollY / max)) : 0, at: Date.now() };
-  store(q); clearTimeout(timer); timer = setTimeout(flush, 1500);
+  // While listening, the place in the audio counts; otherwise the place on the page
+  const position = Math.min(1, Math.max(0, (heard ?? (max > 0 ? scrollY / max : 0)) || 0)), at = Date.now();
+  outbox.add(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
+  current.progress = { chapter_idx: chapterIdx, position, updated_at: at };
+  later();
+}
+const chapterName = c => `${current.done.includes(c.idx) ? '✓ ' : ''}${current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
+async function loadBook(id) {
+  const book = await fresh(() => api('books/' + id), () => offline.book(user, id));
+  const waiting = outbox.pending();
+  book.done ||= []; book.notes ||= {};
+  for (const [p, op] of Object.entries(waiting)) { // show changes that have not reached the server yet
+    const [, bid, what, i] = p.split('/');
+    if (bid !== id) continue;
+    if (what === 'notes') book.notes[i] = op.body.body;
+    if (what === 'done') book.done = book.done.filter(n => n !== Number(i)).concat(op.method === 'PUT' ? Number(i) : []);
+  }
+  offline.keepState(user, id, { notes: book.notes, done: book.done }).catch(() => {});
+  return book;
 }
 async function loadChapter(i, position = 0) {
-  ready = false; $('#chapter').value = i; $('#text').textContent = 'Loading…';
-  const { text, side } = await api(`books/${current.id}/chapters/${i}`);
-  if (Number($('#chapter').value) !== i) return;
+  saveNote();
+  if (audioUrl && !player.ended) pref(listenKey(), `${player.currentTime},${Date.now()}`);
+  ready = false; stopAudio(); chapterIdx = i; $('#chapter').value = i; $('#text').textContent = 'Loading…';
+  const id = current.id;
+  const { text, side } = await fresh(() => api(`books/${id}/chapters/${i}`), () => offline.chapter(user, id, i));
+  if (chapterIdx !== i || current.id !== id) return;
   $('#sidetext').textContent = side || ''; $('#sidepick').hidden = !side;
   $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
+  $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
+  drawModule(); drawListen(position);
   scrollTo(0, position * (document.documentElement.scrollHeight - innerHeight)); ready = true; remember();
 }
 async function read(id) {
-  await flush(); say('');
-  current = await api('books/' + id);
+  await sync(); say('');
+  current = await loadBook(id);
+  downloaded = new Set((await offline.books(user).catch(() => [])).map(b => b.id));
   $('#booktitle').textContent = current.title;
-  $('#chapter').replaceChildren(...current.chapters.map(c => new Option(c.title, c.idx)));
-  show('reader');
-  const local = queue()[id], saved = current.progress;
+  $('#chapter').replaceChildren(...current.chapters.map(c => new Option(chapterName(c), c.idx)));
+  show('reader'); drawDownload();
+  const local = outbox.pending()[`books/${id}/progress`]?.body, saved = current.progress;
   const p = local && (!saved || local.at > saved.updated_at) ? local : saved && { chapter: saved.chapter_idx, position: saved.position };
+  heardElsewhere = p && { chapter: p.chapter, position: p.position, at: p.at ?? saved.updated_at };
   await loadChapter(p?.chapter ?? 0, p?.position ?? 0);
 }
+
+// ---- Notes and course modules ----
+let noteTimer, noteDirty = false;
+function saveNote() {
+  clearTimeout(noteTimer);
+  if (!noteDirty || !current) return;
+  noteDirty = false;
+  const body = $('#note').value;
+  current.notes[chapterIdx] = body;
+  outbox.add(path('notes'), 'PUT', { body, at: Date.now() }); keepState();
+  $('#notestate').textContent = navigator.onLine ? 'Saved' : 'Saved on this device. It will sync later.';
+  later();
+}
+$('#note').oninput = () => { noteDirty = true; $('#notestate').textContent = ''; clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 800); };
+function drawModule() {
+  const course = current.kind === 'course', done = current.done.includes(chapterIdx);
+  $('#module').hidden = !course;
+  if (!course) return;
+  $('#donebtn').textContent = done ? 'Completed. Mark as not done' : 'Mark module complete';
+  $('#donebtn').classList.toggle('primary', !done);
+  $('#modules').max = current.chapters.length; $('#modules').value = current.done.length;
+  $('#modulecount').textContent = `${current.done.length} of ${current.chapters.length} modules complete`;
+  [...$('#chapter').options].forEach((o, n) => { o.textContent = chapterName(current.chapters[n]); });
+}
+$('#donebtn').onclick = () => {
+  const done = current.done.includes(chapterIdx);
+  current.done = done ? current.done.filter(n => n !== chapterIdx) : [...current.done, chapterIdx];
+  outbox.add(path('done'), done ? 'DELETE' : 'PUT'); keepState(); drawModule(); later();
+};
+
+// ---- Listening ----
+function stopAudio() {
+  player.pause(); player.removeAttribute('src'); player.load();
+  if (audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = null;
+}
+function drawListen(position = 0) {
+  const has = !!current.chapters[chapterIdx]?.audio;
+  $('#loadaudio').hidden = !has || !!audioUrl; $('#loadaudio').dataset.position = position;
+  $('#player').hidden = !audioUrl;
+  $('#make').hidden = !clerk || current.chapters.every(c => c.audio);
+  $('#makeone').hidden = has;
+  $('#delaudio').hidden = !has || !current.canDelete || !clerk;
+  $('#listennote').textContent = has ? '' : clerk ? 'No audio for this chapter yet.' : 'This chapter has no downloaded audio.';
+}
+async function playAudio(position = 0) {
+  const id = current.id, i = chapterIdx;
+  $('#loadaudio').disabled = true; $('#listennote').textContent = 'Loading audio…';
+  try {
+    const blob = await offline.audio(user, id, i).catch(() => null) || await api(`books/${id}/chapters/${i}/audio`, { blob: true });
+    if (current.id !== id || chapterIdx !== i) return;
+    stopAudio(); audioUrl = URL.createObjectURL(blob); player.src = audioUrl;
+    // This device's listening place, unless a newer place was saved somewhere else
+    const [at, when] = (pref(listenKey()) || '').split(',').map(Number);
+    const other = heardElsewhere?.chapter === i && heardElsewhere.at > (when || 0) + 60000 ? heardElsewhere.position : null;
+    player.onloadedmetadata = () => {
+      const share = other ?? position;
+      const seconds = (other == null && at) || (share > 0.01 && share < 0.99 ? share * player.duration : 0);
+      if (seconds && Number.isFinite(seconds)) player.currentTime = seconds;
+      player.playbackRate = Number($('#speed').value);
+    };
+    if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: current.chapters[i].title, artist: current.author || '', album: current.title });
+    drawListen();
+    await player.play().catch(() => {}); // some phones need a second tap
+  } finally { $('#loadaudio').disabled = false; }
+}
+$('#loadaudio').onclick = run(() => playAudio(Number($('#loadaudio').dataset.position)));
+let lastSaved = 0;
+function saveListen() {
+  if (!audioUrl || !player.duration) return;
+  pref(listenKey(), `${player.currentTime},${Date.now()}`); remember(player.currentTime / player.duration); keepState();
+}
+player.ontimeupdate = () => { if (!player.paused && Date.now() - lastSaved > 5000) { lastSaved = Date.now(); saveListen(); } };
+player.onpause = () => { if (!player.ended) saveListen(); };
+player.onended = run(async () => {
+  pref(listenKey(), null);
+  const next = chapterIdx + 1;
+  if (current.chapters[next]?.audio && !$('#reader').hidden) { await loadChapter(next); await playAudio(); }
+});
+$('#speed').value = pref('speed') || '1';
+$('#speed').onchange = () => { pref('speed', $('#speed').value); player.playbackRate = Number($('#speed').value); };
+$('#delaudio').onclick = run(async () => {
+  if (!confirm('Delete the audio for this chapter for everyone?')) return;
+  await api(`${path('chapters')}/audio`, { method: 'DELETE' });
+  await offline.dropAudio(user, current.id, chapterIdx);
+  current.chapters[chapterIdx].audio = 0; stopAudio(); pref(listenKey(), null); drawListen();
+});
+
+// ---- Making audio, one chapter at a time ----
+let making;
+$('#voice').replaceChildren(...VOICES.map(([v, name]) => new Option(name, v)));
+$('#voice').value = pref('voice') || VOICES[0][0];
+$('#voice').onchange = () => pref('voice', $('#voice').value);
+navigator.gpu?.requestAdapter().then(a => { if (a) $('#fastpick').hidden = false; }).catch(() => {});
+async function create(bookId, title, list) {
+  if (making) return say('Audio is already being made. Stop it first, or wait for it to finish.');
+  const job = making = new AbortController(), voice = $('#voice').value, fast = $('#fast').checked && !$('#fastpick').hidden;
+  const status = t => { $('#jobtext').textContent = t; };
+  $('#job').hidden = false; $('#jobbar').value = 0; $('#jobstop').textContent = 'Stop';
+  let finished = 0;
+  try {
+    for (const [n, c] of list.entries()) {
+      const label = `${title}: chapter ${n + 1} of ${list.length}`;
+      status(`${label}. Preparing…`);
+      const latest = await api('books/' + bookId);
+      if (!latest.chapters[c.idx]?.audio) {
+        const { text } = await api(`books/${bookId}/chapters/${c.idx}`);
+        const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, fast, signal: job.signal, onProgress: p => {
+          if (p.model != null && p.model < 1) { $('#jobbar').value = p.model; return status(`Downloading the voice (first time only): ${Math.round(p.model * 100)}%`); }
+          $('#jobbar').value = p.fraction;
+          status(`${label}, ${Math.round(p.fraction * 100)}% ${duration(p.secondsLeft)}. Keep the app open.`);
+        } });
+        if (result.blob.size > 95 * 1024 * 1024) throw new Error(`"${c.title}" is too long to save as one audio file. Split it into smaller chapters.`);
+        status(`${label}. Saving…`);
+        try { await api(`books/${bookId}/chapters/${c.idx}/audio`, { method: 'PUT', raw: result.blob, type: 'audio/mpeg' }); }
+        catch (e) { if (e.status !== 409) throw e; } // someone else saved it first
+        await result.forget();
+      }
+      finished++;
+      if (current?.id === bookId) { current.chapters[c.idx].audio = 1; if (chapterIdx === c.idx) drawListen(); }
+    }
+    status(`Audio is ready for ${finished} ${finished === 1 ? 'chapter' : 'chapters'}.`);
+  } catch (e) {
+    status(job.signal.aborted ? 'Stopped. Create audio again to continue where you left off.' : `${e.message} Finished parts are kept: create audio again to continue.`);
+  } finally { making = null; $('#jobstop').textContent = 'Close'; }
+}
+$('#jobstop').onclick = () => { if (making) making.abort(); else $('#job').hidden = true; };
+$('#makeone').onclick = run(() => create(current.id, current.title, [current.chapters[chapterIdx]]));
+$('#makeall').onclick = run(() => create(current.id, current.title, current.chapters.filter(c => c.idx >= chapterIdx && !c.audio).concat(current.chapters.filter(c => c.idx < chapterIdx && !c.audio))));
+
+// ---- Offline copies ----
+function drawDownload() {
+  const have = downloaded.has(current.id);
+  $('#download').textContent = have ? 'Update download' : 'Download for offline';
+  $('#download').hidden = !clerk; $('#undownload').hidden = !have;
+}
+$('#download').onclick = run(async () => {
+  const id = current.id, button = $('#download'); button.disabled = true;
+  try {
+    await sync();
+    await offline.save(user, id, {
+      book: () => api('books/' + id), chapter: i => api(`books/${id}/chapters/${i}`), audio: i => api(`books/${id}/chapters/${i}/audio`, { blob: true }),
+    }, f => { button.textContent = `Downloading ${Math.round(f * 100)}%`; });
+    downloaded.add(id); say('Downloaded. You can read it without a connection.');
+  } catch (e) {
+    throw e.name === 'QuotaExceededError' ? new Error('This device is out of space for downloads.') : e;
+  } finally { button.disabled = false; drawDownload(); }
+});
+$('#undownload').onclick = run(async () => { await offline.remove(user, current.id); downloaded.delete(current.id); drawDownload(); say('Download removed from this device.'); });
+
 $('#sidemode').onchange = () => {
   const on = $('#sidemode').value === 'end';
-  try { localStorage.setItem('sidenotes', on ? 'end' : 'off'); } catch {}
+  pref('sidenotes', on ? 'end' : 'off');
   $('#sidenotes').hidden = !on || !$('#sidetext').textContent;
 };
 $('#chapter').onchange = run(() => loadChapter(Number($('#chapter').value)));
-$('#next').onclick = run(() => loadChapter(Number($('#chapter').value) + 1));
-$('#back').onclick = run(() => { remember(); ready = false; return open(tab); });
-addEventListener('scroll', remember, { passive: true });
-addEventListener('online', flush);
+$('#next').onclick = run(() => loadChapter(chapterIdx + 1));
+$('#back').onclick = run(() => { saveNote(); if (audioUrl) saveListen(); else remember(); keepState(); stopAudio(); ready = false; return open(tab); });
+addEventListener('scroll', () => { if (!$('#reader').hidden && player.paused) remember(); }, { passive: true });
+document.addEventListener('visibilitychange', () => { if (document.hidden) keepState(); });
+addEventListener('pagehide', () => { saveNote(); saveListen(); });
+addEventListener('online', () => { if (clerk) sync(); else $('#reconnect').hidden = false; });
+addEventListener('beforeunload', e => { if (making) e.preventDefault(); });
+$('#reconnect').onclick = () => location.reload();
 $('#search').oninput = draw; $('#kind').onchange = draw;
-document.querySelectorAll('nav button').forEach(b => { b.onclick = run(() => { ready = false; return open(b.dataset.tab); }); });
+document.querySelectorAll('nav button').forEach(b => { b.onclick = run(() => { saveNote(); saveListen(); stopAudio(); ready = false; return open(b.dataset.tab); }); });
+
+// ---- Install ----
+let installer;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e; $('#install').hidden = false; });
+addEventListener('appinstalled', () => { $('#install').hidden = true; });
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+if (/iPhone|iPad/.test(navigator.userAgent) && !standalone) $('#install').hidden = false;
+$('#install').onclick = run(async () => {
+  if (!installer) return say('To install: tap the Share button in Safari, then "Add to Home Screen".');
+  await installer.prompt(); installer = null; $('#install').hidden = true;
+});
+navigator.serviceWorker?.register('sw.js').catch(() => {});
 
 // ---- Sign in ----
 function script(src, key) {
-  return new Promise((ok, fail) => { const s = el('script', { src, async: true, crossOrigin: 'anonymous', onload: ok, onerror: () => fail(new Error('Could not load sign-in')) }); if (key) s.dataset.clerkPublishableKey = key; document.head.append(s); });
+  return new Promise((ok, fail) => {
+    const s = el('script', { src, async: true, crossOrigin: 'anonymous', onload: ok, onerror: () => fail(noConnection()) });
+    if (key) s.dataset.clerkPublishableKey = key;
+    setTimeout(() => fail(noConnection()), 15000); document.head.append(s);
+  });
+}
+async function signIn() {
+  let config;
+  try { config = await (await fetch('/api/config')).json(); } catch { throw noConnection(); }
+  if (!config.clerkKey) throw new Error('Sign-in is not set up yet: add the Clerk publishable key.');
+  const host = atob(config.clerkKey.split('_')[2]).replace(/\$$/, '');
+  await script(`https://${host}/npm/@clerk/ui@1/dist/ui.browser.js`);
+  await script(`https://${host}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, config.clerkKey);
+  try { await window.Clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } }); } catch (e) { throw navigator.onLine ? e : noConnection(); }
+  return window.Clerk;
 }
 run(async () => {
-  const { clerkKey } = await (await fetch('/api/config')).json();
-  if (!clerkKey) return say('Sign-in is not set up yet: add the Clerk publishable key.');
-  const host = atob(clerkKey.split('_')[2]).replace(/\$$/, '');
-  await script(`https://${host}/npm/@clerk/ui@1/dist/ui.browser.js`);
-  await script(`https://${host}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, clerkKey);
-  clerk = window.Clerk; await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+  let c;
+  try { c = await signIn(); }
+  catch (e) {
+    // No connection: the person who last signed in here can read their downloads
+    const last = pref('lastUser');
+    if (!e.offline || !last || !(await offline.books(last)).length) throw e;
+    user = last; outbox.setUser(user); $('#app').hidden = false;
+    document.querySelectorAll('nav button').forEach(b => { b.hidden = b.dataset.tab !== 'mine'; });
+    return open('mine');
+  }
   say('');
-  if (!clerk.isSignedIn) return clerk.mountSignIn($('#signin'));
+  if (!c.isSignedIn) { pref('lastUser', null); return c.mountSignIn($('#signin')); }
+  clerk = c; user = clerk.user.id; outbox.setUser(user); pref('lastUser', user);
   clerk.mountUserButton($('#user')); $('#app').hidden = false;
-  clerk.addListener(({ session }) => { if (session === null) location.reload(); });
+  // Signing out removes downloads from this device
+  clerk.addListener(({ session }) => { if (session === null && navigator.onLine) { pref('lastUser', null); offline.clearAll().finally(() => location.reload()); } });
   await open('mine');
 })();
