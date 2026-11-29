@@ -25,22 +25,39 @@ async function open(name) {
   tab = name; say('');
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.tab === name));
   if (name === 'add') return show('add');
-  show('list'); books = []; draw();
+  show('list'); books = []; $('#books').replaceChildren(el('li', { className: 'note', textContent: 'Loading books…' }));
   books = (await api('books?scope=' + name)).books; draw();
 }
 
 function draw() {
   const q = $('#search').value.toLowerCase(), k = $('#kind').value;
   const rows = books.filter(b => (!k || b.kind === k) && `${b.title} ${b.author || ''}`.toLowerCase().includes(q));
-  $('#books').replaceChildren(...rows.map(b => {
-    const status = b.chapter_idx != null ? `On chapter ${b.chapter_idx + 1} of ${b.chapter_count}` : b.chapter_count ? `${b.chapter_count} chapters` : 'Upload not finished: add the same PDF again';
-    const li = el('li', { className: 'book' }, el('div', {}, el('strong', { textContent: b.title }), el('small', { textContent: [b.author, b.kind, status].filter(Boolean).join(' · ') })));
-    if (b.chapter_count) li.append(el('button', { textContent: b.chapter_idx != null ? 'Continue' : 'Read', onclick: run(() => read(b.id)) }));
-    if (!b.owned) li.append(el('button', { textContent: b.saved ? 'Remove' : 'Save', onclick: run(async () => { await api(`books/${b.id}/shelf`, { method: b.saved ? 'DELETE' : 'PUT' }); await open(tab); }) }));
-    if (b.canDelete) li.append(el('button', { textContent: 'Delete', onclick: run(async () => { if (confirm(`Delete "${b.title}" for everyone?`)) { await api('books/' + b.id, { method: 'DELETE' }); await open(tab); } }) }));
-    return li;
-  }));
-  if (!rows.length) $('#books').append(el('li', { textContent: 'Nothing here yet.' }));
+  $('#books').replaceChildren(...rows.map(bookCard));
+  if (!rows.length) $('#books').append(emptyShelf(books.length));
+}
+function bookCard(b) {
+  const reading = b.chapter_idx != null;
+  const status = reading ? `Chapter ${b.chapter_idx + 1} of ${b.chapter_count}` : b.chapter_count ? `${b.chapter_count} chapters` : 'Upload not finished: add the same PDF again';
+  const info = el('div', {}, el('h3', { textContent: b.title }),
+    el('p', { className: 'note', textContent: [b.author, b.kind === 'course' ? 'Course' : ''].filter(Boolean).join(', ') }),
+    el('p', { className: 'note', textContent: status }));
+  if (reading) info.append(el('progress', { max: b.chapter_count, value: b.chapter_idx + 1, ariaLabel: 'Reading progress' }));
+  const actions = el('div', { className: 'actions' });
+  const action = (text, style, onclick) => actions.append(el('button', { className: `btn ${style}`, textContent: text, onclick: run(onclick) }));
+  if (b.chapter_count) action(reading ? 'Continue' : 'Read', 'primary', () => read(b.id));
+  if (!b.owned) action(b.saved ? 'Remove' : 'Save', '', async () => { await api(`books/${b.id}/shelf`, { method: b.saved ? 'DELETE' : 'PUT' }); await open(tab); });
+  if (b.canDelete) action('Delete', 'link danger', async () => { if (confirm(`Delete "${b.title}" for everyone?`)) { await api('books/' + b.id, { method: 'DELETE' }); await open(tab); } });
+  info.append(actions);
+  // The same title always gets the same cover color
+  const shade = [...b.title].reduce((n, c) => n + c.codePointAt(0), 0) % 5;
+  return el('li', { className: 'card book' }, el('div', { className: `cover c${shade}`, textContent: b.title.replace(/^(the|an|a)\s+/i, '').match(/\p{L}|\p{N}/u)?.[0].toUpperCase() || '', ariaHidden: 'true' }), info);
+}
+function emptyShelf(total) {
+  const li = el('li', { className: 'card empty' });
+  if (total) li.append('No books match your search.');
+  else li.append(el('p', { textContent: tab === 'mine' ? 'Your shelf is empty.' : 'No books have been added yet.' }),
+    el('button', { className: 'btn primary', textContent: 'Add a PDF', onclick: run(() => open('add')) }));
+  return li;
 }
 
 // ---- Import ----
@@ -48,13 +65,14 @@ let imported, job;
 function chapterRow(c) {
   const preview = el('div', { className: 'preview', hidden: true });
   const start = el('input', { type: 'number', value: c.start + 1, min: 1, max: imported.pages.length, ariaLabel: 'Start page', required: true });
-  const li = el('li', {}, el('input', { type: 'text', value: c.title, ariaLabel: 'Chapter title', required: true }), start);
+  const li = el('li', {}, el('input', { type: 'text', value: c.title, ariaLabel: 'Chapter title', required: true }),
+    el('span', { className: 'note', textContent: 'Page', ariaHidden: 'true' }), start);
   if (c.check) {
     const warn = el('small', { className: 'check', textContent: 'Heading not found: check the start page.' });
     li.append(warn); start.oninput = () => warn.remove();
   }
   li.append(
-    el('button', { type: 'button', textContent: 'Preview', onclick: () => {
+    el('button', { type: 'button', className: 'btn', textContent: 'Preview', onclick: () => {
       if (!(preview.hidden = !preview.hidden)) {
         const i = Math.min(imported.pages.length - 1, Math.max(0, start.valueAsNumber - 1 || 0));
         const one = { start: i, end: i };
@@ -63,7 +81,7 @@ function chapterRow(c) {
           el('strong', { textContent: 'Side notes on this page' }), el('p', { textContent: chapterText(imported.side, one).slice(0, 700) || '(none)' }));
       }
     } }),
-    el('button', { type: 'button', textContent: '✕', ariaLabel: 'Remove chapter', onclick: () => li.remove() }), preview);
+    el('button', { type: 'button', className: 'btn danger', textContent: '✕', ariaLabel: 'Remove chapter', onclick: () => li.remove() }), preview);
   return li;
 }
 const duration = s => s == null ? '' : s < 90 ? 'about a minute left' : `about ${Math.round(s / 60)} minutes left`;

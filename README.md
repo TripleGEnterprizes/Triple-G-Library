@@ -9,6 +9,9 @@ In Clerk, keep sign-up in Restricted mode (invite only). The app needs no secret
 `npm test` runs the tests. For local development apply `migrations/0001_init.sql` with
 `npx wrangler d1 execute triple-g-library --local --file migrations/0001_init.sql`.
 
+## Look
+`public/theme.css` is the shared Triple G theme (from Triple G Suite). Copy it unchanged into other apps; app-only rules go in `style.css`.
+
 ## Fixing chapters
 On the review screen you can rename sections, change start pages, remove or add them, or choose them from the Contents lines.
 
