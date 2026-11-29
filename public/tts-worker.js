@@ -31,6 +31,7 @@ function mp3(lame, samples, rate) {
 onmessage = async ({ data: { id, text, voice, fast } }) => {
   try {
     const { tts, lame } = await load(fast);
+    postMessage({ type: 'speaking', id });
     const audio = await tts.generate(text, { voice });
     postMessage({ type: 'done', id, blob: mp3(lame, audio.audio, audio.sampling_rate) });
   } catch (e) { postMessage({ type: 'error', id, message: e?.message || String(e) }); }

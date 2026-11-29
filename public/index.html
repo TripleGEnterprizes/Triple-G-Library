@@ -22,7 +22,7 @@
   <div id="signin"></div>
   <div id="app" hidden>
     <nav class="tabs"><button data-tab="mine">My Library</button><button data-tab="all">All Books</button><button data-tab="add">Add PDF</button></nav>
-    <div class="card" id="job" hidden><p id="jobtext" role="status"></p><progress id="jobbar" max="1" value="0"></progress><button type="button" class="btn" id="jobstop">Stop</button></div>
+    <div class="card" id="job" hidden><div class="jobline"><span class="spinner" aria-hidden="true"></span><p id="jobtext" role="status"></p></div><progress id="jobbar" max="1" value="0" aria-label="Audio progress"></progress><p class="note" id="jobtime"></p><button type="button" class="btn" id="jobstop">Stop</button></div>
     <section id="list">
       <div class="filters"><input id="search" type="search" placeholder="Search title or author" aria-label="Search title or author">
         <select id="kind" aria-label="Type"><option value="">All types</option><option value="book">Books</option><option value="course">Courses</option><option value="story">Stories</option></select></div>
@@ -72,7 +72,10 @@
         <details id="make"><summary>Create audio</summary>
           <p class="note">Your device makes the audio. The first time downloads the voice (about 90 MB). Long books take hours, so a computer works best. Everyone can listen once a chapter is saved.</p>
           <label>Voice <select id="voice"></select></label>
+          <button type="button" class="btn" id="preview">Preview this voice</button>
+          <p class="note" id="previewnote" role="status"></p><audio id="sample" controls hidden></audio>
           <label class="tick" id="fastpick" hidden><input type="checkbox" id="fast"> Use the graphics chip (larger first download, about 330 MB)</label>
+          <p class="note" id="estimate"></p>
           <div class="actions"><button type="button" class="btn primary" id="makeone">This chapter</button><button type="button" class="btn" id="makeall">All remaining chapters</button></div>
         </details>
         <button type="button" class="btn link danger" id="delaudio" hidden>Delete this chapter's audio</button>

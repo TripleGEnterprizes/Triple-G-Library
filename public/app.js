@@ -2,7 +2,8 @@ import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText } from './chapters.js';
 import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
-import { makeAudio, VOICES } from './audio.js';
+import { makeAudio, previewVoice, VOICES } from './audio.js';
+import { estimate, clock, wait } from './timing.js';
 import * as offline from './offline.js';
 import * as outbox from './outbox.js';
 import * as course from './course.js';
@@ -42,7 +43,7 @@ async function fresh(request, saved) {
 
 function show(id) { for (const s of ['list', 'add', 'reader']) $('#' + s).hidden = s !== id; }
 async function open(name) {
-  sync(); endRebuild(); closePages(true);
+  sync(); endRebuild(); closePages(true); stopPreview();
   tab = name; say('');
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.tab === name));
   if (name === 'add') return show('add');
@@ -125,7 +126,7 @@ function chapterRow(c) {
     el('button', { type: 'button', className: 'btn danger', textContent: '✕', ariaLabel: 'Remove chapter', onclick: () => li.remove() }), preview);
   return li;
 }
-const duration = s => s == null ? '' : s < 90 ? 'about a minute left' : `about ${Math.round(s / 60)} minutes left`;
+const duration = s => s == null ? '' : `${wait(s)} left`;
 $('#file').onchange = run(async () => { const file = $('#file').files[0]; if (file) await importFile(file); });
 async function importFile(file) {
   job?.abort(); const mine = job = new AbortController(), again = rebuilding;
@@ -610,6 +611,7 @@ function drawListen() {
   $('#make').hidden = !clerk || current.chapters.every(c => c.audio);
   $('#makeone').hidden = has;
   $('#delaudio').hidden = !has || !current.canDelete || !clerk;
+  drawMaking();
   $('#listennote').textContent = has ? '' : clerk ? 'No audio for this chapter yet.' : 'This chapter has no downloaded audio.';
 }
 async function playAudio() {
@@ -676,21 +678,80 @@ $('#delaudio').onclick = run(async () => {
 let making;
 $('#voice').replaceChildren(...VOICES.map(([v, name]) => new Option(name, v)));
 $('#voice').value = pref('voice') || VOICES[0][0];
-$('#voice').onchange = () => pref('voice', $('#voice').value);
-navigator.gpu?.requestAdapter().then(a => { if (a) { $('#fastpick').hidden = false; $('#fast').checked = pref('fast') !== 'off'; } }).catch(() => {});
-$('#fast').onchange = () => pref('fast', $('#fast').checked ? 'on' : 'off');
+$('#voice').onchange = () => { pref('voice', $('#voice').value); stopPreview(); };
+navigator.gpu?.requestAdapter().then(a => { if (a) { $('#fastpick').hidden = false; $('#fast').checked = pref('fast') !== 'off'; drawMaking(); } }).catch(() => {});
+$('#fast').onchange = () => { pref('fast', $('#fast').checked ? 'on' : 'off'); drawMaking(); };
+const useFast = () => $('#fast').checked && !$('#fastpick').hidden;
+const speedKey = fast => `secondsPerCharacter:${fast ? 'fast' : 'standard'}`;
+// What to expect before pressing a button, using this device's own speed once it has been measured
+function drawMaking() {
+  $('#makeone').disabled = $('#makeall').disabled = !!making || !!previewing;
+  $('#preview').disabled = !!making;
+  if (!current) return;
+  if (making) { $('#estimate').textContent = 'Audio is being made. Its progress is at the bottom of the screen.'; return; }
+  const fast = useFast(), measured = Number(pref(speedKey(fast))) || 0;
+  const here = current.chapters[chapterIdx], rest = current.chapters.filter(c => !c.audio);
+  const time = list => wait(estimate(list.reduce((n, c) => n + (c.char_count || 0), 0), fast, measured));
+  $('#estimate').textContent = [!here?.audio && here?.char_count ? `This chapter: ${time([here])}.` : '',
+    rest.length ? `All ${rest.length} remaining: ${time(rest)}.` : '', measured ? '' : 'These are rough until this device has made some audio.'].filter(Boolean).join(' ');
+}
+
+// ---- Voice preview ----
+let previewing, previewUrl;
+function stopPreview() {
+  previewing?.abort(); previewing = null;
+  $('#sample').pause(); $('#sample').hidden = true; $('#previewnote').textContent = '';
+  $('#preview').textContent = 'Preview this voice'; drawMaking();
+}
+$('#preview').onclick = run(async () => {
+  if (previewing) return stopPreview();
+  if (making) return;
+  stopPreview();
+  const mine = previewing = new AbortController(), started = Date.now();
+  let stage = '';
+  const note = () => { $('#previewnote').textContent = `${stage} ${clock((Date.now() - started) / 1000)}`; };
+  const tick = setInterval(note, 1000);
+  $('#preview').textContent = 'Stop preview'; drawMaking();
+  try {
+    const blob = await previewVoice({ voice: $('#voice').value, fast: useFast(), signal: mine.signal, onProgress: p => {
+      stage = p.stage === 'download' ? `Downloading the voice (first time only): ${Math.round(p.model * 100)}%.` : p.stage === 'speaking' ? 'Making the sample.' : 'Starting the voice.';
+      note();
+    } });
+    clearInterval(tick);
+    if (previewing !== mine) return;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(blob); $('#sample').src = previewUrl; $('#sample').hidden = false;
+    $('#previewnote').textContent = 'Sample ready.';
+    player.pause(); await $('#sample').play().catch(() => { $('#previewnote').textContent = 'Sample ready. Press play.'; });
+  } catch (e) { if (previewing === mine) $('#previewnote').textContent = e.message; }
+  finally {
+    clearInterval(tick);
+    if (previewing === mine) { previewing = null; $('#preview').textContent = 'Preview this voice'; drawMaking(); }
+  }
+});
 async function create(bookId, title, list) {
-  if (making) return say('Audio is already being made. Stop it first, or wait for it to finish.');
-  const job = making = new AbortController(), voice = $('#voice').value, fast = $('#fast').checked && !$('#fastpick').hidden;
+  if (making || previewing) return;
+  stopPreview();
+  const job = making = new AbortController(), voice = $('#voice').value, fast = useFast();
   const status = t => { $('#jobtext').textContent = t; };
-  $('#job').hidden = false; $('#jobbar').value = 0; $('#jobstop').textContent = 'Stop';
+  const started = Date.now();
+  let moved = started, left = null;
+  // A running clock shows the app is working even while one part takes a long time
+  const tick = () => {
+    const quiet = (Date.now() - moved) / 1000;
+    $('#jobtime').textContent = [`Running ${clock((Date.now() - started) / 1000)}`, left == null ? '' : duration(left),
+      quiet > 180 ? `no new progress for ${clock(quiet)}. If this keeps up, press Stop and try again${fast ? ' with the graphics chip unticked' : ''}` : ''].filter(Boolean).join(', ') + '.';
+  };
+  const timer = setInterval(tick, 1000);
+  $('#job').hidden = false; $('#job').classList.add('busy'); $('#jobbar').removeAttribute('value'); $('#jobstop').textContent = 'Stop';
+  status(`"${title}". Preparing…`); tick(); drawMaking();
   let revision;
   const made = [], name = c => `${current?.id === bookId && current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
   const names = list.map(name);
   try {
     for (const [n, c] of list.entries()) {
-      const label = `"${title}", ${names[n]} (${n + 1} of ${list.length})`;
-      status(`${label}. Preparing…`);
+      const label = `"${title}", ${names[n]}${list.length > 1 ? ` (chapter ${n + 1} of ${list.length})` : ''}`;
+      status(`${label}. Preparing…`); left = null;
       const latest = await api('books/' + bookId);
       revision ??= latest.revision;
       const rebuilt = () => new Error('The chapters were rebuilt, so this list is out of date. Start again.');
@@ -698,12 +759,17 @@ async function create(bookId, title, list) {
       if (!latest.chapters[c.idx]?.audio) {
         const { text } = await api(`books/${bookId}/chapters/${c.idx}`);
         const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, fast, signal: job.signal, onProgress: p => {
-          if (p.model != null && p.model < 1) { $('#jobbar').value = p.model; return status(`Downloading the voice (first time only): ${Math.round(p.model * 100)}%`); }
+          moved = Date.now(); left = p.secondsLeft ?? null;
+          if (p.secondsPerCharacter) pref(speedKey(fast), String(p.secondsPerCharacter));
+          if (p.stage === 'download') { $('#jobbar').value = p.model; return status(`Downloading the voice (first time only): ${Math.round(p.model * 100)}%`); }
+          if (p.stage === 'starting') { $('#jobbar').removeAttribute('value'); return status(`${label}. Starting the voice. This can take a minute…`); }
           $('#jobbar').value = p.fraction;
-          status(`${label}, ${Math.round(p.fraction * 100)}% ${duration(p.secondsLeft)}. Keep the app open.`);
+          const finished = p.stage === 'done' ? p.part : p.part - 1, share = p.fraction * 100;
+          status(`${label}. ${finished} of ${p.parts} parts made (${share && share < 10 ? share.toFixed(1) : Math.floor(share)}%)${finished < p.parts ? `, making part ${finished + 1}` : ''}.`);
+          tick();
         } });
         if (result.blob.size > 95 * 1024 * 1024) throw new Error(`"${c.title}" is too long to save as one audio file. Split it into smaller chapters.`);
-        status(`${label}. Saving…`);
+        status(`${label}. Saving…`); moved = Date.now(); left = null;
         if ((await api('books/' + bookId)).revision !== revision) throw rebuilt();
         try { await api(`books/${bookId}/chapters/${c.idx}/audio`, { method: 'PUT', raw: result.blob, type: 'audio/mpeg' }); }
         catch (e) { if (e.status !== 409) throw e; } // someone else saved it first
@@ -712,11 +778,17 @@ async function create(bookId, title, list) {
       made.push(names[n]);
       if (current?.id === bookId) { current.chapters[c.idx].audio = 1; if (chapterIdx === c.idx) drawListen(); drawDownload().catch(() => {}); }
     }
+    $('#jobbar').value = 1;
     status(`Audio is ready for "${title}": ${made.length === 1 ? made[0] : `${made.length} chapters, ${made[0]} to ${made.at(-1)}`}.`);
   } catch (e) {
+    if (!$('#jobbar').hasAttribute('value')) $('#jobbar').value = 0;
     status(job.signal.aborted ? `Stopped making audio for "${title}". Create audio again to continue where you left off.`
       : `Audio for "${title}" stopped. ${e.message} ${fast ? 'If this repeats, untick the graphics chip. ' : ''}Finished parts are kept: create audio again to continue.`);
-  } finally { making = null; $('#jobstop').textContent = 'Close'; }
+  } finally {
+    clearInterval(timer); making = null;
+    $('#job').classList.remove('busy'); $('#jobtime').textContent = `Ran for ${clock((Date.now() - started) / 1000)}.`;
+    $('#jobstop').textContent = 'Close'; drawMaking();
+  }
 }
 $('#jobstop').onclick = () => { if (making) making.abort(); else $('#job').hidden = true; };
 $('#makeone').onclick = run(() => create(current.id, current.title, [current.chapters[chapterIdx]]));

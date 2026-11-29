@@ -54,8 +54,17 @@ label.tick { display: flex; gap: 10px; font-weight: 400; align-items: flex-start
 label.tick input { width: 18px; height: 18px; margin-top: 3px; accent-color: var(--accent); flex: none; }
 textarea { width: 100%; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 10px; resize: vertical; margin-top: 6px; font-weight: 400; }
 #module progress { margin-bottom: 12px; }
-#job p { margin: 0 0 8px; }
-#job progress { margin-bottom: 10px; }
+/* The audio progress stays on screen however far down the page you are */
+#job { position: fixed; z-index: 20; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom)); width: min(680px, calc(100% - 20px)); max-height: 60vh; overflow: auto; margin: 0; box-shadow: 0 8px 30px rgb(0 0 0 / .35); }
+.app:has(#job:not([hidden])) main { padding-bottom: 240px; }
+.jobline { display: flex; gap: 10px; align-items: flex-start; }
+#job p { margin: 0 0 8px; overflow-wrap: anywhere; }
+#job progress { margin-bottom: 8px; }
+.spinner { display: none; flex: none; width: 18px; height: 18px; margin-top: 3px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: turn 1s linear infinite; }
+#job.busy .spinner { display: block; }
+@keyframes turn { to { transform: rotate(1turn); } }
+#preview { margin: 8px 0 4px; }
+#previewnote:empty { display: none; }
 #lesson, #module { overflow-wrap: anywhere; }
 #module h3 { margin-top: 20px; }
 .quiz fieldset { border: 0; border-top: 1px solid var(--line); padding: 14px 0 6px; margin: 0; min-width: 0; }
