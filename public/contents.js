@@ -7,6 +7,9 @@ const capsLine = s => /\p{Lu}{2}/u.test(s) && s === s.toUpperCase();
 // A line that is only "CHAPTER 2", however it is decorated: "____CHAPTER 2____"
 const WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty';
 const BANNER = new RegExp(`^[\\W_]*(chapter|part|unit|module|lesson|law|rule|section|week)[\\s_]+(\\d{1,3}|[ivxl]{1,7}|${WORDS})[\\W_]*$`, 'i');
+// Text recognition can space the letters out: "‘CH A PT E R ; 7"
+const SPACED = /^(CHAPTER|PART|UNIT|MODULE|LESSON|LAW|SECTION|WEEK)(\d{1,3})$/;
+const bannerOf = line => line.match(BANNER) || (line.length <= 30 ? flat(line).match(SPACED) : null);
 const DOTS = /^(.*?\S)\s*(?:[.·…_]\s?){3,}\s*(\S{0,7})$/;
 const BACK = /^(appendix|bibliography|selected bibliography|index|glossary|notes|references|afterword|epilogue|conclusion|about the author)\b/i;
 const strip = s => s.replace(/^[\s_–—|-]+|(?:[\s_|–—-]|[.·…]\s*){2,}$|[\s_|–—-]+$/g, '').trim();
@@ -25,8 +28,10 @@ export function parseLine(line) {
 /** Chapter banners with the title beneath and unnumbered topics inside each chapter. */
 function readBanners(lines) {
   const entries = []; let chapter = null, titling = false;
-  for (const line of lines) {
-    const banner = line.match(BANNER);
+  // Some layouts put section titles in capitals and the topics under them in mixed case
+  const mixedTopics = lines.filter(l => !capsLine(l)).length > lines.length / 3;
+  for (const [n, line] of lines.entries()) {
+    const banner = bannerOf(line);
     if (banner) { chapter = { label: titleCase(`${banner[1]} ${banner[2]}`.toUpperCase()), banner: flat(banner[1] + banner[2]), sub: [], page: null }; entries.push(chapter); titling = true; continue; }
     const isEntry = DOTS.test(line) || NUMBERED.test(line);
     const { label, page } = parseLine(line);
@@ -34,6 +39,10 @@ function readBanners(lines) {
     const topic = chapter?.sub.length && capsLine(chapter.sub[0]) && !capsLine(label);
     if (chapter && titling && !isEntry && !topic && chapter.sub.length < 5) { if (/\p{L}/u.test(label)) chapter.sub.push(label); continue; }
     titling = false;
+    // A capitals line with topics under it is a section of its own, such as an introduction or conclusion
+    const heading = !isEntry && mixedTopics && capsLine(label) && flat(label).length >= 8 && lines[n + 1] && !capsLine(lines[n + 1]) && !bannerOf(lines[n + 1]) &&
+      (!chapter || capsLine(chapter.sub[0] || ''));
+    if (heading) { entries.push({ label: titleCase(label), key: label, sub: '', page: null }); chapter = null; continue; }
     if (!isEntry || !/\p{L}/u.test(label)) continue;
     if (!chapter || BACK.test(label)) { entries.push({ label: titleCase(label), key: label, sub: '', page }); chapter = null; }
     else chapter.page ??= page; // the first topic shows where its chapter begins
@@ -46,12 +55,19 @@ export function readContents(pages) {
   if (first < 0) return { entries: [], first: -1, end: -1 };
   let end = first;
   // Two or more chapter banners on one page means the Contents is still going
-  const continues = l => isContentsPage(l) || l.filter(x => DOTS.test(x.trim())).length >= 4 || l.filter(x => BANNER.test(x.trim())).length >= 2;
-  while (end + 1 < pages.length && end - first < 20 && continues(pages[end + 1])) end++;
+  const continues = l => isContentsPage(l) || l.filter(x => DOTS.test(x.trim())).length >= 4 || l.filter(x => bannerOf(x.trim())).length >= 2;
+  // So does a page that is only short headings, none already listed, after a Contents with chapter banners.
+  // A page that repeats listed titles is the start of the book itself.
+  const moreHeadings = l => {
+    const before = pages.slice(first, end + 1).flat(), listed = new Set(before.map(flat));
+    return before.filter(x => bannerOf(x.trim())).length >= 2 && l.length >= 3 && l.every(x => x.trim().length <= 75 && !/[.?!]["”']?$/.test(x.trim())) &&
+      l.filter(x => flat(x).length >= 8 && listed.has(flat(x))).length <= 1;
+  };
+  while (end + 1 < pages.length && end - first < 20 && (continues(pages[end + 1]) || moreHeadings(pages[end + 1]))) end++;
   const lines = pages.slice(first, end + 1).flat().map(s => s.trim()).filter(s => !isContentsPage([s]));
   // Style A: "LAW 1 page 1" followed by the title in capitals. Style B: "Title ..... 12"
   const paged = lines.filter(l => PAGED.test(l)).length >= 3;
-  if (!paged && lines.filter(l => BANNER.test(l)).length >= 2) return { entries: readBanners(lines), first, end };
+  if (!paged && lines.filter(l => bannerOf(l)).length >= 2) return { entries: readBanners(lines), first, end };
   const re = paged ? PAGED : NUMBERED, entries = [];
   lines.forEach((line, i) => {
     const m = line.match(re); if (!m) return;
@@ -95,11 +111,24 @@ export function locateSections(pages, { entries, end }) {
       if (guess > last && guess < next) start = guess;
     }
     if (start == null || start <= last || start >= pages.length) continue;
-    const title = [e.label, e.sub].filter(Boolean).join(': ');
+    // The heading on the page itself is usually read more cleanly than the Contents line
+    const printed = (e.banner || e.key) && at != null && start === at ? headingText(pages[at], e.sub || e.label) : null;
+    const banner = at != null && !e.banner && pages[at][0]?.trim().match(BANNER);
+    const title = [banner && titleCase(`${banner[1]} ${banner[2]}`.toUpperCase()), ...e.sub ? [e.label, printed || e.sub] : [printed || e.label]].filter(Boolean).join(': ');
     out.push({ title: title.slice(0, 200), page: start, confirmed: at != null });
     last = start;
   }
   return { sections: out, listed: entries.length };
+}
+/** The lines near the top of a page that spell the wanted title, ignoring spacing and capitals. */
+function headingText(lines, wanted) {
+  const key = flat(wanted), top = lines.slice(0, 8);
+  for (let i = 0; i < top.length; i++)
+    for (let j = i + 1; j <= Math.min(i + 3, top.length); j++) {
+      const text = top.slice(i, j).join(' ').trim();
+      if (flat(text) === key) return titleCase(text);
+    }
+  return null;
 }
 /** For any other layout: the reader ticks the Contents lines that are chapters.
  *  Every ticked line is returned; ones that could not be found are marked for checking. */
