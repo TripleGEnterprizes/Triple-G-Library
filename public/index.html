@@ -27,6 +27,13 @@
         <label>Type <select id="type"><option value="book">Book</option><option value="course">Course</option></select></label>
         <h2 id="found"></h2>
         <p>Check the chapters. Rename them, change start pages, or add and remove them.</p>
+        <details id="picker"><summary>Chapters look wrong? Choose them from the Contents page</summary>
+          <p>Enter the PDF page numbers of the Contents, show its lines, then tick each one that starts a chapter.</p>
+          <div class="filters"><label>First page <input id="cfrom" type="number" min="1"></label><label>Last page <input id="cto" type="number" min="1"></label></div>
+          <button type="button" id="showlines">Show lines</button>
+          <ul id="clines"></ul>
+          <button type="button" id="usepicked" hidden>Use ticked lines</button>
+        </details>
         <ol id="chapters"></ol>
         <button type="button" id="addch">Add chapter</button>
         <button type="submit">Save to library</button>

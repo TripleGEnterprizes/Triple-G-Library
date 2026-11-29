@@ -1,6 +1,7 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText } from './chapters.js';
 import { recognise, forget } from './ocr.js';
+import { readContents, locatePicked } from './contents.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
@@ -48,6 +49,10 @@ function chapterRow(c) {
   const preview = el('div', { className: 'preview', hidden: true });
   const start = el('input', { type: 'number', value: c.start + 1, min: 1, max: imported.pages.length, ariaLabel: 'Start page', required: true });
   const li = el('li', {}, el('input', { type: 'text', value: c.title, ariaLabel: 'Chapter title', required: true }), start);
+  if (c.check) {
+    const warn = el('small', { className: 'check', textContent: 'Heading not found: check the start page.' });
+    li.append(warn); start.oninput = () => warn.remove();
+  }
   li.append(
     el('button', { type: 'button', textContent: 'Preview', onclick: () => {
       if (!(preview.hidden = !preview.hidden)) {
@@ -85,7 +90,11 @@ $('#file').onchange = run(async () => {
     const pages = cleanPages(raw);
     if (!pages.flat().join('').trim()) return say('No readable text was found in this PDF.');
     const { chapters, method } = detectChapters(pages, pdf.outline, all);
-    imported = { file, pages, side, hash: pdf.hash };
+    imported = { file, pages, side, all, hash: pdf.hash };
+    const at = readContents(all);
+    $('#cfrom').value = at.first < 0 ? '' : at.first + 1; $('#cto').value = at.first < 0 ? '' : at.end + 1;
+    $('#cfrom').max = $('#cto').max = all.length;
+    $('#picker').open = false; $('#clines').replaceChildren(); $('#usepicked').hidden = true;
     $('#title').value = pdf.title || file.name.replace(/\.pdf$/i, ''); $('#author').value = pdf.author || '';
     $('#found').textContent = method === 'none' ? 'No chapters found automatically' : `${chapters.length} sections found (from ${method})`;
     $('#chapters').replaceChildren(...chapters.map(chapterRow));
@@ -100,6 +109,28 @@ $('#file').onchange = run(async () => {
 });
 $('#cancel').onclick = () => { job?.abort(); say('Stopping after the current page…'); };
 addEventListener('beforeunload', e => { if (!$('#cancel').hidden) e.preventDefault(); });
+// Works for any layout: show the Contents lines and let the reader tick the chapters
+function showLines() {
+  const from = $('#cfrom').valueAsNumber, to = $('#cto').valueAsNumber || from;
+  if (!(from >= 1 && to >= from && to <= imported.all.length && to - from < 30)) return say('Enter the page numbers where the Contents starts and ends.');
+  say('');
+  const lines = imported.all.slice(from - 1, to).flat().map(s => s.trim()).filter(s => /[\p{L}\p{N}]{2}/u.test(s));
+  $('#clines').replaceChildren(...lines.map(text => el('li', {}, el('label', {}, el('input', { type: 'checkbox', value: text }), el('span', { textContent: text })))));
+  $('#usepicked').hidden = !lines.length;
+  if (!lines.length) say('No text was found on those pages.');
+}
+$('#showlines').onclick = showLines;
+$('#usepicked').onclick = () => {
+  const picked = [...$('#clines').querySelectorAll('input:checked')].map(i => i.value);
+  if (!picked.length) return say('Tick at least one chapter.');
+  const found = locatePicked(imported.all, picked, ($('#cto').valueAsNumber || $('#cfrom').valueAsNumber) - 1,
+    [...$('#clines').querySelectorAll('input')].map(i => i.value));
+  const list = found.map(s => ({ title: s.title, start: s.page, check: !s.confirmed }));
+  if (list[0].start > 0) list.unshift({ title: 'Front matter', start: 0 });
+  $('#found').textContent = `${list.length} sections (from your choices)`;
+  $('#chapters').replaceChildren(...list.map(chapterRow));
+  $('#picker').open = false; say(''); $('#found').scrollIntoView();
+};
 $('#addch').onclick = () => $('#chapters').append(chapterRow({ title: 'New chapter', start: 0 }));
 $('#review').onsubmit = async ev => {
   ev.preventDefault();

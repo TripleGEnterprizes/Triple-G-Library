@@ -9,6 +9,9 @@ In Clerk, keep sign-up in Restricted mode (invite only). The app needs no secret
 `npm test` runs the tests. For local development apply `migrations/0001_init.sql` with
 `npx wrangler d1 execute triple-g-library --local --file migrations/0001_init.sql`.
 
+## Fixing chapters
+On the review screen you can rename sections, change start pages, remove or add them, or choose them from the Contents lines.
+
 ## Scanned books
 Recognised in the browser (English only). Finished pages are saved on the device until the book is uploaded.
 Text in the page margins is kept apart as side notes. Chapters come from the Contents page when there is one.

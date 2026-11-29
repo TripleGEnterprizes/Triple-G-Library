@@ -42,7 +42,7 @@ export function detectChapters(pages, outline = [], contentsPages = pages) {
   }
   if (!marks.length) return { method: 'none', chapters: [{ title: 'Full text', start: 0, end: pages.length - 1 }] };
   const uniq = marks.filter((m, i) => i === 0 || m.page !== marks[i - 1].page);
-  const chapters = uniq.map((m, i) => ({ title: m.title, start: m.page, end: (uniq[i + 1]?.page ?? pages.length) - 1 }));
+  const chapters = uniq.map((m, i) => ({ title: m.title, check: m.confirmed === false, start: m.page, end: (uniq[i + 1]?.page ?? pages.length) - 1 }));
   if (chapters[0].start > 0) chapters.unshift({ title: 'Front matter', start: 0, end: chapters[0].start - 1 });
   return { method, chapters };
 }
