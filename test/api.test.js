@@ -2,7 +2,9 @@ import test from 'node:test'; import assert from 'node:assert/strict'; import fs
 import { getPlatformProxy } from 'wrangler';
 import { handle } from '../src/api.js';
 test('upload, share, progress and delete', async () => {
-  const { env, dispose } = await getPlatformProxy({ persist: false });
+  const { env, dispose } = await getPlatformProxy({ persist: false, remoteBindings: false });
+  let aiCalls = 0;
+  env.AI = { run: async () => { aiCalls++; return { response: { summary: 'S', points: ['P'], questions: [1, 2, 3].map(i => ({ question: 'Q' + i, correct: 'yes', wrong: ['a', 'b', 'c'], why: 'w' })) } }; } };
   try {
     // The Node proxy cannot pass a request stream to local R2; real Workers can.
     const r2 = env.FILES;
@@ -50,6 +52,26 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u2', 'PUT', `books/${id}/notes/9`, { body: 'x', at: now })).status, 400);
     await call('u2', 'DELETE', `books/${id}/done/0`);
     assert.deepEqual((await call('u2', 'GET', `books/${id}`)).done, []);
+    assert.equal((await call('u2', 'POST', `books/${id}/lessons/0`)).status, 400); // not a course
+    await env.DB.prepare("UPDATE books SET kind = 'course'").run();
+    assert.equal((await call('u2', 'POST', `books/${id}/lessons/0`)).status, 400); // too short
+    await env.FILES.put(`books/${id}/ch0.txt`, 'Words to learn. '.repeat(40));
+    const made = await call('u2', 'POST', `books/${id}/lessons/0`);
+    assert.equal(made.status, 201);
+    assert.equal(made.lesson.questions[0].options[made.lesson.questions[0].answer], 'yes');
+    assert.equal((await call('u1', 'POST', `books/${id}/lessons/0`)).status, 200);
+    assert.equal(aiCalls, 1);
+    assert.equal((await call('u2', 'DELETE', `books/${id}/lessons/0`)).status, 403);
+    await call('u2', 'PUT', `books/${id}/scores/0`, { score: 3, total: 3, best: 100, at: now });
+    await call('u2', 'PUT', `books/${id}/scores/0`, { score: 1, total: 3, best: 33, at: now + 1 });
+    assert.equal((await call('u2', 'PUT', `books/${id}/scores/final`, { score: 4, total: 3, best: 1, at: now })).status, 400);
+    const scored = await call('u2', 'GET', `books/${id}`);
+    assert.deepEqual(scored.scores[0], { score: 1, total: 3, best: 100 });
+    assert.deepEqual((await call('u1', 'GET', `books/${id}`)).scores, {});
+    await call('u1', 'DELETE', `books/${id}/lessons/0`);
+    await env.DB.prepare('UPDATE ai_use SET count = 20').run();
+    assert.equal((await call('u1', 'POST', `books/${id}/lessons/0`)).status, 429);
+    assert.equal(aiCalls, 1);
     assert.equal((await call('u2', 'DELETE', `books/${id}`)).status, 403);
     assert.equal((await call('u1', 'DELETE', `books/${id}`)).status, 200);
     assert.equal((await env.FILES.list()).objects.length, 0);

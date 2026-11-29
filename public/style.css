@@ -56,3 +56,14 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 #module progress { margin-bottom: 12px; }
 #job p { margin: 0 0 8px; }
 #job progress { margin-bottom: 10px; }
+#lesson, #module { overflow-wrap: anywhere; }
+#module h3 { margin-top: 20px; }
+.quiz fieldset { border: 0; border-top: 1px solid var(--line); padding: 14px 0 6px; margin: 0; min-width: 0; }
+.quiz legend { font-weight: 700; padding: 0; float: left; width: 100%; margin-bottom: 8px; }
+.quiz legend + label { clear: both; }
+.quiz label.tick { margin-bottom: 10px; }
+.quiz label.tick input[type=radio] { display: inline-block; width: 18px; margin: 3px 0 0; }
+.quiz label.tick span { flex: 1; min-width: 0; }
+.quiz .right { color: var(--accent); }
+.quiz .wrong { color: var(--bad); }
+.quiz .result { font-weight: 700; }

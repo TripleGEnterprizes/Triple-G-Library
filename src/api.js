@@ -1,3 +1,4 @@
+import { writeLesson, DAILY_LIMIT } from './lessons.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300;
 const isAdmin = (env, u) => (env.ADMIN_USER_IDS || '').split(',').map(s => s.trim()).includes(u);
@@ -47,14 +48,18 @@ export async function handle(req, env, user) {
   const uploading = book.owner_id === user && book.status === 'uploading';
 
   if (!sub && m === 'GET') {
-    const [ch, pr, notes, done] = await db.batch([
+    const [ch, pr, notes, done, lessons, scores] = await db.batch([
       db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx FROM done WHERE book_id = ? AND user_id = ?').bind(id, user),
+      db.prepare('SELECT chapter_idx, data FROM lessons WHERE book_id = ?').bind(id),
+      db.prepare('SELECT quiz, score, total, best FROM scores WHERE book_id = ? AND user_id = ?').bind(id, user),
     ]);
     return json({ id, title: book.title, author: book.author, kind: book.kind, canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null,
-      notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx) });
+      notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
+      lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
+      scores: Object.fromEntries(scores.results.map(({ quiz, ...s }) => [quiz, s])) });
   }
   if (!sub && m === 'DELETE') {
     if (book.owner_id !== user && !isAdmin(env, user)) return json({ error: 'Only the uploader or an admin can delete' }, 403);
@@ -64,7 +69,7 @@ export async function handle(req, env, user) {
       if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
       .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
     return json({ ok: true });
   }
@@ -166,6 +171,53 @@ export async function handle(req, env, user) {
         .bind(`${user}:${id}:${idx}`, user, id, idx, b.body, Math.min(b.at, Date.now())).run();
       return json({ ok: true });
     }
+  }
+
+  // Lessons are shared: written once, then the same for everyone
+  if (sub === 'lessons' && !part && (m === 'POST' || m === 'DELETE')) {
+    const idx = Number(n), manager = book.owner_id === user || isAdmin(env, user);
+    if (n === undefined || !int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
+    if (m === 'DELETE') {
+      if (!manager) return json({ error: 'Only the uploader or an admin can replace a lesson' }, 403);
+      await db.prepare('DELETE FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).run();
+      return json({ ok: true });
+    }
+    if (book.status !== 'ready' || book.kind !== 'course') return json({ error: 'Lessons are for courses' }, 400);
+    const saved = () => db.prepare('SELECT data FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).first();
+    const old = await saved();
+    if (old) return json({ lesson: JSON.parse(old.data) });
+    const chapter = await db.prepare('SELECT title FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+    const file = chapter && await env.FILES.get(`books/${id}/ch${idx}.txt`);
+    if (!file) return json({ error: 'Not found' }, 404);
+    const body = await file.text();
+    if (body.trim().length < 300) return json({ error: 'This module is too short for a lesson' }, 400);
+    // Count the attempt before calling the AI, so the daily limit cannot be passed
+    const day = new Date().toISOString().slice(0, 10);
+    const used = await db.prepare(`INSERT INTO ai_use (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1 WHERE count < ${DAILY_LIMIT} RETURNING count`).bind(day).first();
+    const later = 'Try again after midnight UTC.';
+    if (!used) return json({ error: `The daily lesson limit is used up. ${later}` }, 429);
+    let lesson;
+    try { lesson = await writeLesson(env.AI, chapter.title, body); }
+    catch (e) { console.error(e); return json({ error: `The AI could not write this lesson. Try again; if it keeps failing, today's free allowance may be used up. ${later}` }, 502); }
+    if (!lesson) return json({ error: 'The AI returned an unusable lesson. Try again.' }, 502);
+    await db.prepare('INSERT OR IGNORE INTO lessons (book_id, chapter_idx, data, created_by, created_at) VALUES (?,?,?,?,?)')
+      .bind(id, idx, JSON.stringify(lesson), user, Date.now()).run();
+    return json({ lesson: JSON.parse((await saved()).data) }, 201);
+  }
+
+  // Private scores: one per module quiz, plus "final" for the course test
+  if (sub === 'scores' && !part && m === 'PUT') {
+    const b = await req.json().catch(() => ({}));
+    const known = n === 'final' || (/^\d{1,3}$/.test(n || '') && Number(n) < book.chapter_count);
+    if (!known || !int(b.score) || !int(b.total) || !b.total || b.total > 100 || b.score > b.total || !int(b.best) || b.best > 100 || !int(b.at))
+      return json({ error: 'Bad score' }, 400);
+    await db.prepare(`INSERT INTO scores (user_id, book_id, quiz, score, total, best, updated_at) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(user_id, book_id, quiz) DO UPDATE SET best = max(best, excluded.best),
+        score = CASE WHEN excluded.updated_at >= updated_at THEN excluded.score ELSE score END,
+        total = CASE WHEN excluded.updated_at >= updated_at THEN excluded.total ELSE total END,
+        updated_at = max(updated_at, excluded.updated_at)`)
+      .bind(user, id, n, b.score, b.total, Math.max(b.best, Math.round(b.score / b.total * 100)), Math.min(b.at, Date.now())).run();
+    return json({ ok: true });
   }
 
   if (sub === 'progress' && m === 'PUT') {

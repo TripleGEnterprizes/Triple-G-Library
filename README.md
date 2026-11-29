@@ -28,5 +28,8 @@ Install from the app, then use "Download for offline" on a book. Progress, notes
 the connection returns. Signing out removes downloads from the device. Raise `CACHE` in `public/sw.js` only if
 old saved files must be thrown away; new files should be added to its `SHELL` list.
 
-## Not yet included
-Course lessons and quizzes.
+## Courses
+For books of type Course, Cloudflare Workers AI writes a lesson and a five-question quiz per module when someone asks.
+Each is stored once and shared. Scores, notes and completed modules are private. The course test draws up to 20
+questions from the lessons. Quizzes are marked on the device, so they work offline.
+The app allows 20 new lessons a day (`DAILY_LIMIT` in `src/lessons.js`) to stay near the free allowance.

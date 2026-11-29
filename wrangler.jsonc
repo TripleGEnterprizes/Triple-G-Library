@@ -8,6 +8,7 @@
   "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "d1_databases": [{ "binding": "DB", "database_name": "triple-g-library", "database_id": "dd08da47-f521-4438-b7e5-cb000e8c14ca" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "triple-g-library-files" }],
+  "ai": { "binding": "AI" },
   "vars": {
     "CLERK_PUBLISHABLE_KEY": "pk_test_dXNhYmxlLXNhdHlyLTIzNTcuY2xlcmsuYWNjb3VudHMuZGV2JA",
     "ADMIN_USER_IDS": "user_3MkXfTgr1olafbxTlZJU6fNk0B7",

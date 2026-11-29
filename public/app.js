@@ -5,6 +5,7 @@ import { readContents, locatePicked } from './contents.js';
 import { makeAudio, VOICES } from './audio.js';
 import * as offline from './offline.js';
 import * as outbox from './outbox.js';
+import * as course from './course.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
@@ -206,7 +207,7 @@ const sidePref = () => pref('sidenotes') === 'end';
 const path = (what, i = chapterIdx) => `books/${current.id}/${what}${what === 'progress' ? '' : '/' + i}`;
 const later = () => { clearTimeout(timer); timer = setTimeout(sync, 1500); };
 const listenKey = () => `listen:${user}:${current.id}:${chapterIdx}`;
-const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress }).catch(() => {});
+const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress, lessons: current.lessons, scores: current.scores }).catch(() => {});
 function remember(heard) {
   if (!current || !ready || $('#reader').hidden && player.paused) return;
   const max = document.documentElement.scrollHeight - innerHeight;
@@ -220,14 +221,15 @@ const chapterName = c => `${current.done.includes(c.idx) ? '✓ ' : ''}${current
 async function loadBook(id) {
   const book = await fresh(() => api('books/' + id), () => offline.book(user, id));
   const waiting = outbox.pending();
-  book.done ||= []; book.notes ||= {};
+  book.done ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {};
   for (const [p, op] of Object.entries(waiting)) { // show changes that have not reached the server yet
     const [, bid, what, i] = p.split('/');
     if (bid !== id) continue;
     if (what === 'notes') book.notes[i] = op.body.body;
+    if (what === 'scores') book.scores[i] = op.body;
     if (what === 'done') book.done = book.done.filter(n => n !== Number(i)).concat(op.method === 'PUT' ? Number(i) : []);
   }
-  offline.keepState(user, id, { notes: book.notes, done: book.done }).catch(() => {});
+  offline.keepState(user, id, { notes: book.notes, done: book.done, lessons: book.lessons, scores: book.scores }).catch(() => {});
   return book;
 }
 async function loadChapter(i, position = 0) {
@@ -241,7 +243,7 @@ async function loadChapter(i, position = 0) {
   $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
-  drawModule(); drawListen(position);
+  drawModule(); drawLesson(); drawTest(); drawListen(position);
   scrollTo(0, position * (document.documentElement.scrollHeight - innerHeight)); ready = true; remember();
 }
 async function read(id) {
@@ -271,9 +273,9 @@ function saveNote() {
 }
 $('#note').oninput = () => { noteDirty = true; $('#notestate').textContent = ''; clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 800); };
 function drawModule() {
-  const course = current.kind === 'course', done = current.done.includes(chapterIdx);
-  $('#module').hidden = !course;
-  if (!course) return;
+  const isCourse = current.kind === 'course', done = current.done.includes(chapterIdx);
+  $('#module').hidden = !isCourse;
+  if (!isCourse) return;
   $('#donebtn').textContent = done ? 'Completed. Mark as not done' : 'Mark module complete';
   $('#donebtn').classList.toggle('primary', !done);
   $('#modules').max = current.chapters.length; $('#modules').value = current.done.length;
@@ -285,6 +287,51 @@ $('#donebtn').onclick = () => {
   current.done = done ? current.done.filter(n => n !== chapterIdx) : [...current.done, chapterIdx];
   outbox.add(path('done'), done ? 'DELETE' : 'PUT'); keepState(); drawModule(); later();
 };
+
+// ---- Lessons, quizzes and the course test ----
+const writing = new Set();
+function saveScore(key, score, total) {
+  const percent = Math.round(score / total * 100), best = Math.max(percent, current.scores[key]?.best || 0);
+  const entry = current.scores[key] = { score, total, best };
+  outbox.add(`books/${current.id}/scores/${key}`, 'PUT', { ...entry, at: Date.now() }); keepState(); later();
+  return entry;
+}
+function drawLesson() {
+  $('#lesson').hidden = current.kind !== 'course';
+  if (current.kind !== 'course') return;
+  const i = chapterIdx, book = current, key = `${book.id}/${i}`, online = !!clerk;
+  const create = async replace => {
+    if (writing.has(key)) return;
+    writing.add(key); drawLesson();
+    try {
+      if (replace) { await api(`books/${book.id}/lessons/${i}`, { method: 'DELETE' }); delete book.lessons[i]; }
+      book.lessons[i] = (await api(`books/${book.id}/lessons/${i}`, { method: 'POST' })).lesson;
+      say('');
+    } catch (e) { say(e.message); if (current === book && chapterIdx === i) $('#lessonmsg').textContent = e.message; }
+    finally {
+      writing.delete(key); offline.keepState(user, book.id, { lessons: book.lessons }).catch(() => {});
+      if (current === book && chapterIdx === i) { const failed = $('#lessonmsg').textContent; drawLesson(); $('#lessonmsg').textContent = book.lessons[i] ? '' : failed; drawTest(); }
+    }
+  };
+  $('#lessonmsg').textContent = '';
+  $('#lessonbody').replaceChildren(...writing.has(key) ? [el('p', { className: 'note', textContent: 'Writing the lesson. This can take a minute.' })]
+    : course.lesson(book.lessons[i], book.scores[i], {
+      create: online && (() => create(false)),
+      replace: online && book.canDelete && (() => { if (confirm('Write a new lesson? The current one is removed for everyone.')) create(true); }),
+      score: (n, total) => saveScore(String(i), n, total),
+    }));
+}
+function drawTest() {
+  if (current.kind !== 'course') return;
+  const all = Object.values(current.lessons).flatMap(l => l.questions), ready = Object.keys(current.lessons).length >= 2;
+  $('#testarea').replaceChildren();
+  $('#testbtn').hidden = !ready;
+  $('#testnote').textContent = ready ? course.scoreText(current.scores.final) || `Up to 20 questions from ${Object.keys(current.lessons).length} lessons.` : 'The course test opens when two modules have lessons.';
+  $('#testbtn').onclick = () => {
+    $('#testbtn').hidden = true;
+    $('#testarea').replaceChildren(course.quiz(course.shuffled(all).slice(0, 20), (n, total) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total)); }));
+  };
+}
 
 // ---- Listening ----
 function stopAudio() {

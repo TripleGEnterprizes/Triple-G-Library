@@ -74,7 +74,9 @@
       <label id="sidepick" hidden>Side notes <select id="sidemode"><option value="off">Off</option><option value="end">End of chapter</option></select></label>
       <article id="text" class="card"></article>
       <section id="sidenotes" class="card" hidden><h3>Side notes</h3><div id="sidetext"></div></section>
-      <div class="card" id="module" hidden><p class="note" id="modulecount"></p><progress id="modules" max="1" value="0" aria-label="Course progress"></progress><button type="button" class="btn big" id="donebtn">Mark module complete</button></div>
+      <section class="card" id="lesson" hidden><h3>Lesson and quiz</h3><div id="lessonbody"></div><p class="note" id="lessonmsg" role="status"></p></section>
+      <div class="card" id="module" hidden><p class="note" id="modulecount"></p><progress id="modules" max="1" value="0" aria-label="Course progress"></progress><button type="button" class="btn big" id="donebtn">Mark module complete</button>
+        <h3>Course test</h3><p class="note" id="testnote"></p><button type="button" class="btn big" id="testbtn" hidden>Start course test</button><div id="testarea"></div></div>
       <div class="card"><label for="note">My notes (only you can see these)</label><textarea id="note" rows="5" maxlength="20000"></textarea><p class="note" id="notestate" role="status"></p></div>
       <button class="btn primary big" id="next">Next chapter</button>
     </section>
