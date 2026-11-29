@@ -23,7 +23,7 @@ function load(fast) {
 function mp3(lame, samples, rate) {
   const pcm = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) pcm[i] = Math.max(-1, Math.min(1, samples[i])) * 32767;
-  const enc = new lame.Mp3Encoder(1, rate, 64), out = [];
+  const enc = new lame.Mp3Encoder(1, rate, 48), out = [];
   for (let i = 0; i < pcm.length; i += 1152) out.push(enc.encodeBuffer(pcm.subarray(i, i + 1152)));
   out.push(enc.flush());
   return new Blob(out.map(b => new Uint8Array(b)), { type: 'audio/mpeg' });

@@ -297,8 +297,9 @@ function saveScore(key, score, total) {
   return entry;
 }
 function drawLesson() {
-  $('#lesson').hidden = current.kind !== 'course';
-  if (current.kind !== 'course') return;
+  // Cover and copyright pages have nothing to teach
+  $('#lesson').hidden = current.kind !== 'course' || current.chapters[chapterIdx].title === 'Front matter';
+  if ($('#lesson').hidden) return;
   const i = chapterIdx, book = current, key = `${book.id}/${i}`, online = !!clerk;
   const create = async replace => {
     if (writing.has(key)) return;
@@ -323,10 +324,11 @@ function drawLesson() {
 }
 function drawTest() {
   if (current.kind !== 'course') return;
-  const all = Object.values(current.lessons).flatMap(l => l.questions), ready = Object.keys(current.lessons).length >= 2;
+  const taught = current.chapters.filter(c => c.title !== 'Front matter' && current.lessons[c.idx]).map(c => current.lessons[c.idx]);
+  const all = taught.flatMap(l => l.questions), ready = taught.length >= 2;
   $('#testarea').replaceChildren();
   $('#testbtn').hidden = !ready;
-  $('#testnote').textContent = ready ? course.scoreText(current.scores.final) || `Up to 20 questions from ${Object.keys(current.lessons).length} lessons.` : 'The course test opens when two modules have lessons.';
+  $('#testnote').textContent = ready ? course.scoreText(current.scores.final) || `Up to 20 questions from ${taught.length} lessons.` : 'The course test opens when two modules have lessons.';
   $('#testbtn').onclick = () => {
     $('#testbtn').hidden = true;
     $('#testarea').replaceChildren(course.quiz(course.shuffled(all).slice(0, 20), (n, total) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total)); }));

@@ -30,7 +30,9 @@ function readBanners(lines) {
     if (banner) { chapter = { label: titleCase(`${banner[1]} ${banner[2]}`.toUpperCase()), banner: flat(banner[1] + banner[2]), sub: [], page: null }; entries.push(chapter); titling = true; continue; }
     const isEntry = DOTS.test(line) || NUMBERED.test(line);
     const { label, page } = parseLine(line);
-    if (chapter && titling && !isEntry && chapter.sub.length < 5) { if (/\p{L}/u.test(label)) chapter.sub.push(label); continue; }
+    // A title in capitals ends where the mixed-case topics begin
+    const topic = chapter?.sub.length && capsLine(chapter.sub[0]) && !capsLine(label);
+    if (chapter && titling && !isEntry && !topic && chapter.sub.length < 5) { if (/\p{L}/u.test(label)) chapter.sub.push(label); continue; }
     titling = false;
     if (!isEntry || !/\p{L}/u.test(label)) continue;
     if (!chapter || BACK.test(label)) { entries.push({ label: titleCase(label), key: label, sub: '', page }); chapter = null; }
@@ -43,7 +45,8 @@ export function readContents(pages) {
   const first = pages.slice(0, 60).findIndex(isContentsPage);
   if (first < 0) return { entries: [], first: -1, end: -1 };
   let end = first;
-  const continues = l => isContentsPage(l) || l.filter(x => DOTS.test(x.trim())).length >= 4;
+  // Two or more chapter banners on one page means the Contents is still going
+  const continues = l => isContentsPage(l) || l.filter(x => DOTS.test(x.trim())).length >= 4 || l.filter(x => BANNER.test(x.trim())).length >= 2;
   while (end + 1 < pages.length && end - first < 20 && continues(pages[end + 1])) end++;
   const lines = pages.slice(first, end + 1).flat().map(s => s.trim()).filter(s => !isContentsPage([s]));
   // Style A: "LAW 1 page 1" followed by the title in capitals. Style B: "Title ..... 12"
