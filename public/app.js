@@ -204,15 +204,20 @@ $('#review').onsubmit = async ev => {
 let current, chapterIdx = 0, timer, ready = false, audioUrl, heardElsewhere;
 const player = $('#audio');
 const sidePref = () => pref('sidenotes') === 'end';
-const path = (what, i = chapterIdx) => `books/${current.id}/${what}${what === 'progress' ? '' : '/' + i}`;
+const path = (what, i = chapterIdx) => `books/${current.id}/${what}${['progress', 'listening'].includes(what) ? '' : '/' + i}`;
 const later = () => { clearTimeout(timer); timer = setTimeout(sync, 1500); };
 const listenKey = () => `listen:${user}:${current.id}:${chapterIdx}`;
-const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress, lessons: current.lessons, scores: current.scores }).catch(() => {});
+const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress, lessons: current.lessons, scores: current.scores, listening: current.listening }).catch(() => {});
+// Where the chapter text starts, and how far it scrolls
+function textSpan() {
+  const box = $('#text').getBoundingClientRect();
+  return [box.top + scrollY, box.height - innerHeight];
+}
 function remember(heard) {
   if (!current || !ready || $('#reader').hidden && player.paused) return;
-  const max = document.documentElement.scrollHeight - innerHeight;
-  // While listening, the place in the audio counts; otherwise the place on the page
-  const position = Math.min(1, Math.max(0, (heard ?? (max > 0 ? scrollY / max : 0)) || 0)), at = Date.now();
+  // While listening, the place in the audio counts; otherwise the place in the chapter text
+  const [top, length] = textSpan();
+  const position = Math.min(1, Math.max(0, (heard ?? (length > 0 ? (scrollY - top) / length : 0)) || 0)), at = Date.now();
   outbox.add(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
   current.progress = { chapter_idx: chapterIdx, position, updated_at: at };
   later();
@@ -243,8 +248,10 @@ async function loadChapter(i, position = 0) {
   $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
-  drawModule(); drawLesson(); drawTest(); drawListen(position);
-  scrollTo(0, position * (document.documentElement.scrollHeight - innerHeight)); ready = true; remember();
+  drawModule(); drawLesson(); drawTest(); drawListen();
+  const [top, length] = textSpan();
+  scrollTo(0, position > 0.001 ? top + position * Math.max(0, length) : 0); ready = true;
+  if (audioUrl == null) remember(position);
 }
 async function read(id) {
   await sync(); say('');
@@ -255,7 +262,8 @@ async function read(id) {
   show('reader'); drawDownload();
   const local = outbox.pending()[`books/${id}/progress`]?.body, saved = current.progress;
   const p = local && (!saved || local.at > saved.updated_at) ? local : saved && { chapter: saved.chapter_idx, position: saved.position };
-  heardElsewhere = p && { chapter: p.chapter, position: p.position, at: p.at ?? saved.updated_at };
+  const heard = outbox.pending()[`books/${id}/listening`]?.body, kept = current.listening;
+  heardElsewhere = heard && (!kept || heard.at > kept.updated_at) ? heard : kept && { chapter: kept.chapter_idx, position: kept.position, at: kept.updated_at };
   await loadChapter(p?.chapter ?? 0, p?.position ?? 0);
 }
 
@@ -341,16 +349,16 @@ function stopAudio() {
   if (audioUrl) URL.revokeObjectURL(audioUrl);
   audioUrl = null;
 }
-function drawListen(position = 0) {
+function drawListen() {
   const has = !!current.chapters[chapterIdx]?.audio;
-  $('#loadaudio').hidden = !has || !!audioUrl; $('#loadaudio').dataset.position = position;
+  $('#loadaudio').hidden = !has || !!audioUrl;
   $('#player').hidden = !audioUrl;
   $('#make').hidden = !clerk || current.chapters.every(c => c.audio);
   $('#makeone').hidden = has;
   $('#delaudio').hidden = !has || !current.canDelete || !clerk;
   $('#listennote').textContent = has ? '' : clerk ? 'No audio for this chapter yet.' : 'This chapter has no downloaded audio.';
 }
-async function playAudio(position = 0) {
+async function playAudio() {
   const id = current.id, i = chapterIdx;
   $('#loadaudio').disabled = true; $('#listennote').textContent = 'Loading audio…';
   try {
@@ -359,10 +367,9 @@ async function playAudio(position = 0) {
     stopAudio(); audioUrl = URL.createObjectURL(blob); player.src = audioUrl;
     // This device's listening place, unless a newer place was saved somewhere else
     const [at, when] = (pref(listenKey()) || '').split(',').map(Number);
-    const other = heardElsewhere?.chapter === i && heardElsewhere.at > (when || 0) + 60000 ? heardElsewhere.position : null;
+    const other = heardElsewhere?.chapter === i && (!at || heardElsewhere.at > when + 60000) ? heardElsewhere.position : null;
     player.onloadedmetadata = () => {
-      const share = other ?? position;
-      const seconds = (other == null && at) || (share > 0.01 && share < 0.99 ? share * player.duration : 0);
+      const seconds = other == null ? at : other > 0.01 && other < 0.98 ? other * player.duration : 0;
       if (seconds && Number.isFinite(seconds)) player.currentTime = seconds;
       player.playbackRate = Number($('#speed').value);
     };
@@ -371,11 +378,14 @@ async function playAudio(position = 0) {
     await player.play().catch(() => {}); // some phones need a second tap
   } finally { $('#loadaudio').disabled = false; }
 }
-$('#loadaudio').onclick = run(() => playAudio(Number($('#loadaudio').dataset.position)));
+$('#loadaudio').onclick = run(playAudio);
 let lastSaved = 0;
 function saveListen() {
   if (!audioUrl || !player.duration) return;
-  pref(listenKey(), `${player.currentTime},${Date.now()}`); remember(player.currentTime / player.duration); keepState();
+  const at = Date.now(), position = Math.min(1, player.currentTime / player.duration);
+  pref(listenKey(), `${player.currentTime},${at}`);
+  current.listening = { chapter_idx: chapterIdx, position, updated_at: at };
+  outbox.add(path('listening'), 'PUT', { chapter: chapterIdx, position, at }); remember(position); keepState();
 }
 player.ontimeupdate = () => { if (!player.paused && Date.now() - lastSaved > 5000) { lastSaved = Date.now(); saveListen(); } };
 player.onpause = () => { if (!player.ended) saveListen(); };

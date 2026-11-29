@@ -42,6 +42,9 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u3', 'DELETE', `books/${id}/chapters/0/audio`)).status, 403);
     assert.equal((await call('u1', 'DELETE', `books/${id}/chapters/0/audio`)).status, 200);
     assert.equal((await call('u2', 'PUT', `books/${id}/chapters/0/audio`, 'ID3', audio)).status, 200);
+    await call('u2', 'PUT', `books/${id}/listening`, { chapter: 0, position: 0.4, at: now });
+    await call('u2', 'PUT', `books/${id}/progress`, { chapter: 0, position: 0.9, at: now });
+    assert.equal((await call('u2', 'GET', `books/${id}`)).listening.position, 0.4);
     assert.equal((await call('u2', 'PUT', `books/${id}/notes/0`, { body: 'mine', at: now })).status, 200);
     await call('u2', 'PUT', `books/${id}/notes/0`, { body: 'stale', at: now - 5000 });
     await call('u2', 'PUT', `books/${id}/done/0`);

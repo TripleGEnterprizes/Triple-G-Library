@@ -48,15 +48,16 @@ export async function handle(req, env, user) {
   const uploading = book.owner_id === user && book.status === 'uploading';
 
   if (!sub && m === 'GET') {
-    const [ch, pr, notes, done, lessons, scores] = await db.batch([
+    const [ch, pr, notes, done, lessons, scores, heard] = await db.batch([
       db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx FROM done WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, data FROM lessons WHERE book_id = ?').bind(id),
       db.prepare('SELECT quiz, score, total, best FROM scores WHERE book_id = ? AND user_id = ?').bind(id, user),
+      db.prepare('SELECT chapter_idx, position, updated_at FROM listening WHERE book_id = ? AND user_id = ?').bind(id, user),
     ]);
-    return json({ id, title: book.title, author: book.author, kind: book.kind, canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null,
+    return json({ id, title: book.title, author: book.author, kind: book.kind, canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
       notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
       lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
       scores: Object.fromEntries(scores.results.map(({ quiz, ...s }) => [quiz, s])) });
@@ -69,7 +70,7 @@ export async function handle(req, env, user) {
       if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
       .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
     return json({ ok: true });
   }
@@ -217,6 +218,17 @@ export async function handle(req, env, user) {
         total = CASE WHEN excluded.updated_at >= updated_at THEN excluded.total ELSE total END,
         updated_at = max(updated_at, excluded.updated_at)`)
       .bind(user, id, n, b.score, b.total, Math.max(b.best, Math.round(b.score / b.total * 100)), Math.min(b.at, Date.now())).run();
+    return json({ ok: true });
+  }
+
+  // The listening place is kept apart from the reading place, so scrolling never moves the audio
+  if (sub === 'listening' && m === 'PUT') {
+    const b = await req.json().catch(() => ({}));
+    if (!int(b.chapter) || b.chapter >= book.chapter_count || !(b.position >= 0 && b.position <= 1) || !int(b.at))
+      return json({ error: 'Bad progress' }, 400);
+    await db.prepare(`INSERT INTO listening (user_id, book_id, chapter_idx, position, updated_at) VALUES (?,?,?,?,?)
+      ON CONFLICT(user_id, book_id) DO UPDATE SET chapter_idx = excluded.chapter_idx, position = excluded.position, updated_at = excluded.updated_at
+      WHERE excluded.updated_at >= listening.updated_at`).bind(user, id, b.chapter, b.position, Math.min(b.at, Date.now())).run();
     return json({ ok: true });
   }
 

@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS listening (user_id TEXT NOT NULL, book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, chapter_idx INTEGER NOT NULL, position REAL NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, book_id));
