@@ -15,7 +15,7 @@ export async function keepState(user, id, state) {
   const meta = await book(user, id);
   if (meta) await store.put('offline', base(user, id) + 'meta', { ...meta, ...state });
 }
-/** What this device holds for a book. latest ({revision, audio, art} counts) adds what has changed since. */
+/** What this device holds for a book. latest ({revision, audio, art, flows} counts) adds what has changed since. */
 export async function check(user, id, latest) {
   const meta = await book(user, id);
   if (!meta) return null;
@@ -27,6 +27,7 @@ export async function check(user, id, latest) {
   if (text < all.length) need.push('chapter text');
   if (audio < heard.length || latest?.audio > heard.length) need.push('new audio');
   if (count(drawn, 'art|') < drawn.length || latest?.art > drawn.length) need.push('new artwork');
+  if (latest?.flows > Object.keys(meta.flows || {}).length) need.push('new flowcharts');
   if (!keys.has('pdf')) need.push('the book pages');
   return { need, chapters: text, audio, pages: !!await pdf(user, id) };
 }

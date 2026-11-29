@@ -94,6 +94,23 @@ test('upload, share, progress and delete', async () => {
     assert.equal(await (await handle(new Request(`http://x/api/books/${id}/art/0`), env, 'u2')).text(), 'JPG');
     assert.deepEqual((await call('u2', 'GET', `books/${id}`)).art, [0]);
 
+    // Flowcharts: not for stories; saved with sources found in the chapter; shared
+    await env.DB.prepare('UPDATE ai_use SET count = 0').run();
+    assert.equal((await call('u2', 'POST', `books/${id}/flows/0`)).status, 400);
+    await call('u1', 'PATCH', `books/${id}`, { kind: 'course' });
+    const steps = [0, 1, 2].map(i => ({ label: 'Step ' + i, quote: 'Words to learn. Words to learn.' }));
+    env.AI.run = async () => ({ response: { found: true, title: 'Learning', steps } });
+    assert.equal((await call('u2', 'POST', `books/${id}/flows/0`)).flow, null); // one source repeated is not a process
+    const text0 = 'First, open the manual and read it. Second, practise every manoeuvre slowly. Third, sit the knowledge exam when ready. '.repeat(4);
+    await env.FILES.put(`books/${id}/ch0.txt`, text0);
+    env.AI.run = async () => ({ response: { found: true, title: 'Learning', steps: ['First, open the manual and read it.', 'Second, practise every manoeuvre slowly.', 'Third, sit the knowledge exam when ready.'].map((quote, i) => ({ label: 'Step ' + i, quote })) } });
+    const drawn = await call('u2', 'POST', `books/${id}/flows/0`);
+    assert.deepEqual([drawn.status, drawn.flow.steps.length, drawn.flow.steps[0].start], [201, 3, 0]);
+    assert.equal((await call('u1', 'GET', `books/${id}`)).flows[0].title, 'Learning');
+    assert.equal((await call('u2', 'GET', 'books?scope=all')).books[0].flow_count, 1);
+    assert.equal((await call('u2', 'DELETE', `books/${id}/flows/0`)).status, 403);
+    await env.FILES.put(`books/${id}/ch0.txt`, 'Words to learn. '.repeat(40));
+
     // Saved scan results
     assert.equal((await call('u1', 'GET', `books/${id}/scan`)).status, 404);
     assert.equal((await call('u2', 'PUT', `books/${id}/scan`, { pages: [] })).status, 403);
@@ -115,6 +132,9 @@ test('upload, share, progress and delete', async () => {
     const rebuilt = await call('u2', 'GET', `books/${id}`);
     assert.deepEqual([rebuilt.revision, rebuilt.chapters.map(c => c.audio), rebuilt.art, rebuilt.notes, rebuilt.progress.chapter_idx], [1, [0, 1], [1], { 1: 'keep me' }, 1]);
     assert.equal((await call('u2', 'GET', `books/${id}/chapters/0`)).text, 'New opening');
+    assert.deepEqual(Object.keys(rebuilt.flows), ['1']); // follows its unchanged chapter
+    assert.equal((await call('u1', 'DELETE', `books/${id}/flows/1`)).status, 200);
+    assert.deepEqual((await call('u2', 'GET', `books/${id}`)).flows, {});
     assert.equal(await (await handle(new Request(`http://x/api/books/${id}/chapters/1/audio`), env, 'u2')).text(), 'ID3');
     assert.equal(await (await handle(new Request(`http://x/api/books/${id}/pdf`), env, 'u2')).text(), '%PDF');
     assert.equal((await call('u2', 'PUT', `books/${id}/progress`, { chapter: 0, position: 0.1, at: Date.now() })).status, 400);

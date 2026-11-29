@@ -52,7 +52,7 @@ async function open(name) {
   downloaded = new Set(saved.map(b => b.id)); stale = new Set();
   try {
     books = (await api('books?scope=' + name)).books;
-    for (const b of books) if (downloaded.has(b.id) && (await offline.check(user, b.id, { revision: b.revision, audio: b.audio_count, art: b.art_count }).catch(() => null))?.need.length) stale.add(b.id);
+    for (const b of books) if (downloaded.has(b.id) && (await offline.check(user, b.id, { revision: b.revision, audio: b.audio_count, art: b.art_count, flows: b.flow_count }).catch(() => null))?.need.length) stale.add(b.id);
   }
   catch (e) {
     if (!e.offline) throw e;
@@ -283,11 +283,16 @@ function drawOverall() {
   $('#overallbar').value = value;
   $('#overalltext').textContent = `${typeName(current.kind)} ${value}% complete`;
 }
+// Looking something up (a source, say) must not move the saved place
+let peeking = false, modeBefore;
 function remember(heard) {
-  if (!current || !ready || $('#reader').hidden && player.paused) return;
+  if (!current || !ready || peeking || $('#reader').hidden && player.paused) return;
   // While listening, the place in the audio counts; otherwise the place in the chapter text
   // Scrolling around a book page does not move the place; turning pages does
   if (heard === undefined && asPages()) return;
+  // Scrolled away from the chapter text (to the question box or the notes) keeps the place where it was
+  const box = $('#text').getBoundingClientRect();
+  if (heard === undefined && (box.top > 120 || box.bottom < innerHeight / 2)) return;
   const [top, length] = textSpan();
   const position = Math.min(1, Math.max(0, (heard ?? (length > 0 ? (scrollY - top) / length : 0)) || 0)), at = Date.now();
   change(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
@@ -300,7 +305,7 @@ async function loadBook(id) {
   const copy = clerk && await offline.book(user, id).catch(() => null);
   if (offline.outdated(copy, book)) { await offline.remove(user, id); downloaded.delete(id); say('The chapters were rebuilt. Download the book again to read it offline.'); }
   const waiting = outbox.pending();
-  book.done ||= []; book.art ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {};
+  book.done ||= []; book.art ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {}; book.flows ||= {};
   for (const [p, op] of Object.entries(waiting)) { // show changes that have not reached the server yet
     const [, bid, what, i] = p.split('/');
     if (bid !== id || !sameChapters(op.body, book)) continue;
@@ -308,11 +313,11 @@ async function loadBook(id) {
     if (what === 'scores') book.scores[i] = op.body;
     if (what === 'done') book.done = book.done.filter(n => n !== Number(i)).concat(op.method === 'PUT' ? Number(i) : []);
   }
-  offline.keepState(user, id, { notes: book.notes, done: book.done, lessons: book.lessons, scores: book.scores }).catch(() => {});
+  offline.keepState(user, id, { notes: book.notes, done: book.done, lessons: book.lessons, flows: book.flows, scores: book.scores }).catch(() => {});
   return book;
 }
-async function loadChapter(i, position = 0) {
-  saveNote(); closePages();
+async function loadChapter(i, position = 0, peek = false) {
+  saveNote(); settle(); closePages(); setPeek(peek);
   if (audioUrl && !player.ended) pref(listenKey(), `${player.currentTime},${Date.now()}`);
   ready = false; stopAudio(); chapterIdx = i; $('#chapter').value = i; $('#text').textContent = 'Loading…';
   const id = current.id;
@@ -322,7 +327,7 @@ async function loadChapter(i, position = 0) {
   $('#sidemode').value = sidePref() ? 'end' : 'off';
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
-  drawModule(); drawOverall(); drawLesson(); drawTest(); drawListen(); drawMode(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
+  drawModule(); drawOverall(); drawLesson(); drawTest(); drawFlow(); drawListen(); drawMode(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
   const [top, length] = textSpan();
   scrollTo(0, !asPages() && position > 0.001 ? top + position * Math.max(0, length) : 0); ready = true;
   if (audioUrl == null) remember(position);
@@ -444,11 +449,7 @@ function answerCard(question, reply, found) {
     const p = found[n - 1], c = current.chapters[p.chapter];
     const where = `${c.title}${c.start_page ? `, in PDF pages ${c.start_page} to ${c.end_page}` : ''}`;
     return el('details', {}, el('summary', { textContent: `Source ${n}: ${where}` }), el('blockquote', { textContent: p.text.trim() }),
-      el('button', { type: 'button', className: 'btn', textContent: 'Show in chapter', onclick: run(async () => {
-        pref('readmode', 'text'); // the passage is highlighted by place in the text
-        await loadChapter(p.chapter, p.position);
-        const box = $('#text').getBoundingClientRect(); scrollTo(0, box.top + scrollY + p.position * box.height - 90);
-      }) }));
+      el('button', { type: 'button', className: 'btn', textContent: 'Show in chapter', onclick: run(() => showSource(p.chapter, p.start, p.end)) }));
   });
   return el('div', { className: 'answer' }, el('h4', { textContent: question }),
     ...reply.answer.split(/\n+/).map(textContent => el('p', { textContent })), ...sources);
@@ -470,6 +471,88 @@ $('#askform').onsubmit = run(async ev => {
     $('#answers').prepend(answerCard(question, reply, found)); $('#question').value = ''; status('');
   } catch (e) { status(e.message); }
   finally { $('#askbtn').disabled = false; }
+});
+
+// ---- Looking at a source, then going back ----
+function setPeek(on) {
+  peeking = on; $('#peek').hidden = !on;
+  globalThis.CSS?.highlights?.delete('source');
+}
+/** Shows a passage of a chapter, marked, without losing the reader's place. */
+async function showSource(i, start, end) {
+  settle(true); closeAsk();
+  if (!peeking) modeBefore = pref('readmode');
+  pref('readmode', 'text'); // the passage is marked by its place in the text
+  await loadChapter(i, 0, true);
+  const node = $('#text').firstChild;
+  if (!peeking || chapterIdx !== i || !node) return;
+  const range = document.createRange();
+  range.setStart(node, Math.min(start, node.length)); range.setEnd(node, Math.min(end, node.length));
+  if (globalThis.Highlight && CSS.highlights) CSS.highlights.set('source', new Highlight(range));
+  scrollTo(0, range.getBoundingClientRect().top + scrollY - 110);
+}
+$('#peekback').onclick = run(() => {
+  const p = current.progress;
+  pref('readmode', modeBefore || 'text');
+  return loadChapter(p?.chapter_idx ?? 0, p?.position ?? 0);
+});
+$('#peekstay').onclick = () => { setPeek(false); remember(asPages() ? pagePlace() : undefined); };
+
+// The question box can open over the page, so asking never moves the reader
+function closeAsk() {
+  if (!$('#ask').classList.contains('sheet')) return;
+  $('#ask').classList.remove('sheet'); $('#ask').open = false; $('#askclose').hidden = true;
+  $('#askfab').hidden = false;
+}
+$('#askfab').onclick = () => {
+  settle(true);
+  $('#ask').classList.add('sheet'); $('#ask').open = true; $('#askclose').hidden = false; $('#askfab').hidden = true;
+  $('#question').focus({ preventScroll: true });
+};
+$('#askclose').onclick = closeAsk;
+$('#ask').addEventListener('toggle', () => { if (!$('#ask').open) closeAsk(); });
+
+// ---- Flowcharts ----
+const charting = new Set();
+function drawFlow(message = '') {
+  const book = current, i = chapterIdx, flow = book.flows[i], key = `${book.id}/${i}`, online = !!clerk;
+  const hidden = book.kind === 'story' || book.chapters[i].title === 'Front matter' || !flow && !online;
+  $('#flow').hidden = hidden;
+  if (hidden) return;
+  const busy = charting.has(key);
+  $('#drawflow').hidden = !!flow || !online; $('#drawflow').disabled = busy;
+  $('#delflow').hidden = !flow || !online || !book.canDelete;
+  $('#flownote').textContent = busy ? 'Drawing the flowchart. This can take a minute.' : message
+    || (flow ? 'Drawn by AI from this chapter. Check each step against its source.' : 'Cloudflare AI looks for a step-by-step process in this chapter. Everyone shares the result.');
+  $('#flowtitle').textContent = flow ? flow.title : 'Flowchart';
+  const c = book.chapters[i], where = `${c.title}${c.start_page ? `, in PDF pages ${c.start_page} to ${c.end_page}` : ''}`;
+  $('#flowsteps').replaceChildren(...(flow?.steps || []).map(s => el('li', {}, el('div', { className: 'step' },
+    el('p', { textContent: s.label }),
+    el('details', {}, el('summary', { textContent: 'Source' }), el('p', { className: 'note', textContent: where }), el('blockquote', { textContent: s.quote }),
+      el('button', { type: 'button', className: 'btn', textContent: 'Show in chapter', onclick: run(() => showSource(i, s.start, s.end)) }))))));
+}
+$('#drawflow').onclick = run(async () => {
+  const book = current, i = chapterIdx, key = `${book.id}/${i}`;
+  if (charting.has(key)) return;
+  charting.add(key); drawFlow();
+  let message = '';
+  try {
+    const { flow } = await api(`books/${book.id}/flows/${i}`, { method: 'POST' });
+    if (flow) book.flows[i] = flow; else message = 'No clear step-by-step process with sources was found in this chapter.';
+    offline.keepState(user, book.id, { flows: book.flows }).catch(() => {});
+  } catch (e) { message = e.message; }
+  finally {
+    charting.delete(key);
+    if (current === book && chapterIdx === i) { drawFlow(message); drawDownload().catch(() => {}); }
+  }
+});
+$('#delflow').onclick = run(async () => {
+  const book = current, i = chapterIdx;
+  if (!confirm('Remove this flowchart for everyone?')) return;
+  await api(`books/${book.id}/flows/${i}`, { method: 'DELETE' });
+  delete book.flows[i];
+  offline.keepState(user, book.id, { flows: book.flows }).catch(() => {});
+  if (current === book && chapterIdx === i) drawFlow();
 });
 
 // ---- Reading the book pages from the PDF ----
@@ -520,6 +603,7 @@ async function openPageView(position) {
   } catch (e) { if (mine === pageRun) $('#pagenote').textContent = `The pages could not be shown. ${e.message} You can still read as text.`; }
 }
 function setMode(mode) {
+  settle(true);
   const place = current.progress?.chapter_idx === chapterIdx ? current.progress.position : 0;
   ready = false; pref('readmode', mode); closePages(); drawMode();
   if (mode === 'pages') { ready = true; return openPageView(place); }
@@ -615,6 +699,7 @@ function drawListen() {
   $('#listennote').textContent = has ? '' : clerk ? 'No audio for this chapter yet.' : 'This chapter has no downloaded audio.';
 }
 async function playAudio() {
+  setPeek(false);
   const id = current.id, i = chapterIdx;
   $('#loadaudio').disabled = true; $('#listennote').textContent = 'Loading audio…';
   try {
@@ -801,7 +886,7 @@ async function drawDownload() {
   $('#download').textContent = 'Download for offline'; $('#download').classList.remove('primary');
   $('#offlinecheck').textContent = '';
   if (!have) return;
-  const latest = clerk && { revision: book.revision, audio: book.chapters.filter(c => c.audio).length, art: book.art.length };
+  const latest = clerk && { revision: book.revision, audio: book.chapters.filter(c => c.audio).length, art: book.art.length, flows: Object.keys(book.flows || {}).length };
   const result = await offline.check(user, book.id, latest).catch(() => null);
   if (current !== book || !result) return;
   if (!await viewerSaved().catch(() => false)) result.need.push('the page viewer');
@@ -844,8 +929,16 @@ $('#sidemode').onchange = () => {
 };
 $('#chapter').onchange = run(() => loadChapter(Number($('#chapter').value)));
 $('#next').onclick = run(() => loadChapter(chapterIdx + 1));
-$('#back').onclick = run(() => { saveNote(); if (audioUrl) saveListen(); else remember(); keepState(); stopAudio(); ready = false; show('list'); return open(tab); });
-addEventListener('scroll', () => { if (!$('#reader').hidden && player.paused) remember(); }, { passive: true });
+$('#back').onclick = run(() => { saveNote(); if (audioUrl) saveListen(); else settle(true); settle(); closeAsk(); setPeek(false); keepState(); stopAudio(); ready = false; show('list'); return open(tab); });
+// The place is saved once scrolling comes to rest, so swiping past the text does not move it
+let resting;
+function settle(save) { clearTimeout(resting); if (resting && save) remember(); resting = null; }
+addEventListener('scroll', () => {
+  if ($('#reader').hidden || !player.paused) return;
+  clearTimeout(resting); resting = setTimeout(() => { resting = null; remember(); }, 1200);
+}, { passive: true });
+addEventListener('pagehide', () => settle(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) settle(true); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) keepState(); });
 addEventListener('pagehide', () => { saveNote(); saveListen(); });
 addEventListener('online', () => { if (clerk) sync(); else $('#reconnect').hidden = false; });

@@ -1,4 +1,5 @@
-import { writeLesson, DAILY_UNITS, LESSON_COST, QUESTION_COST } from './lessons.js';
+import { writeLesson, DAILY_UNITS, LESSON_COST, FLOW_COST, QUESTION_COST } from './lessons.js';
+import { drawFlow } from './flow.js';
 import { answer } from './ask.js';
 import { drawScene } from './art.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
@@ -36,7 +37,8 @@ export async function handle(req, env, user) {
     const { results } = await db.prepare(
       `SELECT b.id, b.title, b.author, b.kind, b.story, b.chapter_count, b.revision,
        (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.audio_status = 'ready') AS audio_count,
-       (SELECT COUNT(*) FROM art a WHERE a.book_id = b.id) AS art_count, b.owner_id = ?1 AS owned,
+       (SELECT COUNT(*) FROM art a WHERE a.book_id = b.id) AS art_count,
+       (SELECT COUNT(*) FROM flows f WHERE f.book_id = b.id) AS flow_count, b.owner_id = ?1 AS owned,
               s.user_id IS NOT NULL AS saved, p.chapter_idx, p.position
        FROM books b
        LEFT JOIN shelf s ON s.book_id = b.id AND s.user_id = ?1
@@ -76,7 +78,7 @@ export async function handle(req, env, user) {
   const uploading = book.owner_id === user && book.status === 'uploading';
 
   if (!sub && m === 'GET') {
-    const [ch, pr, notes, done, lessons, scores, heard, art] = await db.batch([
+    const [ch, pr, notes, done, lessons, scores, heard, art, flows] = await db.batch([
       db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
@@ -85,10 +87,12 @@ export async function handle(req, env, user) {
       db.prepare('SELECT quiz, score, total, best FROM scores WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, position, updated_at FROM listening WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx FROM art WHERE book_id = ?').bind(id),
+      db.prepare('SELECT chapter_idx, data FROM flows WHERE book_id = ?').bind(id),
     ]);
     return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, art: art.results.map(a => a.chapter_idx), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
       notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
       lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
+      flows: Object.fromEntries(flows.results.map(f => [f.chapter_idx, JSON.parse(f.data)])),
       scores: Object.fromEntries(scores.results.map(({ quiz, ...s }) => [quiz, s])) });
   }
   const manager = book.owner_id === user || isAdmin(env, user);
@@ -110,7 +114,7 @@ export async function handle(req, env, user) {
       if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art', 'flows'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
       .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
     return json({ ok: true });
   }
@@ -283,6 +287,34 @@ export async function handle(req, env, user) {
     await db.prepare('INSERT OR IGNORE INTO lessons (book_id, chapter_idx, data, created_by, created_at) VALUES (?,?,?,?,?)')
       .bind(id, idx, JSON.stringify(lesson), user, Date.now()).run();
     return json({ lesson: JSON.parse((await saved()).data) }, 201);
+  }
+
+  // Flowcharts are shared and shown as soon as they are drawn, each step with its source
+  if (sub === 'flows' && !part && (m === 'POST' || m === 'DELETE')) {
+    const idx = Number(n);
+    if (n === undefined || !int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
+    if (m === 'DELETE') {
+      if (!manager) return json({ error: 'Only the uploader or an admin can remove a flowchart' }, 403);
+      await db.prepare('DELETE FROM flows WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).run();
+      return json({ ok: true });
+    }
+    if (book.status !== 'ready' || book.story) return json({ error: 'Flowcharts are for courses and technical books' }, 400);
+    const saved = () => db.prepare('SELECT data FROM flows WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).first();
+    const old = await saved();
+    if (old) return json({ flow: JSON.parse(old.data) });
+    const chapter = await db.prepare('SELECT title, text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+    const file = chapter && await env.FILES.get(chapter.text_key);
+    if (!file) return json({ error: 'Not found' }, 404);
+    const body = await file.text();
+    if (body.trim().length < 300) return json({ error: 'This chapter is too short for a flowchart' }, 400);
+    if (!await spend(db, FLOW_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
+    let flow;
+    try { flow = await drawFlow(env.AI, chapter.title, body); }
+    catch (e) { console.error(e); return json({ error: `The AI could not draw this flowchart. Try again; if it keeps failing, today's free allowance may be used up. ${LATER}` }, 502); }
+    if (!flow) return json({ flow: null });
+    await db.prepare('INSERT OR IGNORE INTO flows (book_id, chapter_idx, data, created_by, created_at) VALUES (?,?,?,?,?)')
+      .bind(id, idx, JSON.stringify(flow), user, Date.now()).run();
+    return json({ flow: JSON.parse((await saved()).data) }, 201);
   }
 
   // Questions are answered from passages the reader's device picked; the text is re-read here

@@ -1,5 +1,6 @@
-// Pure functions: waiting times in words. Speeds were measured on a laptop with pieces of about 200 characters.
-const SECONDS_PER_CHARACTER = { fast: 0.016, standard: 0.13 };
+// Pure functions: waiting times in words. First guesses, used until this device has made some audio.
+// "fast" matches whole chapters timed on a laptop, including the time to start the voice.
+const SECONDS_PER_CHARACTER = { fast: 0.04, standard: 0.13 };
 export const estimate = (characters, fast, measured) => characters * (measured || SECONDS_PER_CHARACTER[fast ? 'fast' : 'standard']);
 export function wait(seconds) {
   if (seconds < 90) return 'about a minute';

@@ -56,9 +56,9 @@ export async function commit(env, id, rev, next) {
     if (!n.etag) return false;
   }
   const { same, to } = match(old, next);
-  const [notes, done, lessons, scores, progress, listening, art] = await Promise.all(
-    ['notes', 'done', 'lessons', 'scores', 'progress', 'listening', 'art'].map(t => rows(`SELECT * FROM ${t} WHERE book_id = ?`)));
-  const saved = { chapters: [], notes: [], done: [], lessons: [], scores: [], progress: [], listening: [], art: [] };
+  const [notes, done, lessons, scores, progress, listening, art, flows] = await Promise.all(
+    ['notes', 'done', 'lessons', 'scores', 'progress', 'listening', 'art', 'flows'].map(t => rows(`SELECT * FROM ${t} WHERE book_id = ?`)));
+  const saved = { chapters: [], notes: [], done: [], lessons: [], scores: [], progress: [], listening: [], art: [], flows: [] };
   const kept = new Map([...same].map(([a, b]) => [b, old.find(o => o.idx === a)]));
   const batch = Object.keys(saved).map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id));
   for (const [i, n] of next.entries()) {
@@ -73,7 +73,7 @@ export async function commit(env, id, rev, next) {
     joined.set(key, have ? { ...have, body: `${have.body}\n\n${n.body}`, updated_at: Math.max(have.updated_at, n.updated_at) } : { ...n, id: key, chapter_idx: idx });
   }
   saved.notes = [...joined.values()];
-  for (const [table, list] of [['done', done], ['lessons', lessons], ['art', art]])
+  for (const [table, list] of [['done', done], ['lessons', lessons], ['art', art], ['flows', flows]])
     for (const r of list) if (same.has(r.chapter_idx)) saved[table].push({ ...r, chapter_idx: same.get(r.chapter_idx) });
   for (const s of scores) {
     if (s.quiz === 'final') saved.scores.push(s);

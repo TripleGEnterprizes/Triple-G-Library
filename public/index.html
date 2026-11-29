@@ -81,6 +81,7 @@
         <button type="button" class="btn link danger" id="delaudio" hidden>Delete this chapter's audio</button>
       </div>
       <details class="card" id="ask"><summary>Ask about this book</summary>
+        <button type="button" class="btn" id="askclose" hidden>Close and go back to reading</button>
         <form id="askform"><label>Your question <textarea id="question" rows="2" maxlength="500" required></textarea></label>
           <button type="submit" class="btn primary" id="askbtn">Ask</button></form>
         <p class="note" id="askmsg" role="status"></p><div id="answers"></div>
@@ -98,11 +99,17 @@
             <button type="button" class="btn" id="nextpic">Next picture</button><button type="button" class="btn" id="zoom" aria-pressed="false">Zoom in</button></div></div></section>
       <article id="text" class="card"></article>
       <section id="sidenotes" class="card" hidden><h3>Side notes</h3><div id="sidetext"></div></section>
+      <section class="card" id="flow" hidden><h3 id="flowtitle">Flowchart</h3><p class="note" id="flownote" role="status"></p><ol id="flowsteps"></ol>
+        <button type="button" class="btn primary" id="drawflow">Draw a flowchart for this chapter</button>
+        <button type="button" class="btn link danger" id="delflow" hidden>Remove flowchart</button></section>
       <section class="card" id="lesson" hidden><h3>Lesson and quiz</h3><div id="lessonbody"></div><p class="note" id="lessonmsg" role="status"></p></section>
       <div class="card" id="module" hidden><p class="note" id="modulecount"></p><progress id="modules" max="1" value="0" aria-label="Course progress"></progress><button type="button" class="btn big" id="donebtn">Mark module complete</button>
         <h3>Course test</h3><p class="note" id="testnote"></p><button type="button" class="btn big" id="testbtn" hidden>Start course test</button><div id="testarea"></div></div>
       <div class="card"><label for="note">My notes (only you can see these)</label><textarea id="note" rows="5" maxlength="100000"></textarea><p class="note" id="notestate" role="status"></p></div>
       <button class="btn primary big" id="next">Next chapter</button>
+      <div id="dock">
+        <div id="peek" class="card" hidden><button type="button" class="btn primary" id="peekback">Back to my place</button><button type="button" class="btn" id="peekstay">Keep reading here</button></div>
+        <button type="button" class="btn primary" id="askfab">Ask</button></div>
       <details class="card" id="manage" hidden><summary>Manage this book</summary>
         <label>Type <select id="newtype"><option value="book">Book or technical book</option><option value="course">Course</option><option value="story">Story</option></select></label>
         <p class="note">Rebuild reads the saved PDF again with the latest chapter finder. You check the chapters before anything changes.</p>

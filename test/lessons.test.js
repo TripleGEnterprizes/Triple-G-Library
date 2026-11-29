@@ -14,3 +14,10 @@ test('unusable questions are dropped and answers are placed', () => {
   assert.equal(tidy('not json'), null);
   assert.equal(tidy({ summary: 'S', points: ['P'], questions: [good] }), null);
 });
+test('a question whose right answer is far longer is dropped when enough remain', () => {
+  const fair = { question: 'Q', correct: 'right', wrong: ['aaaaa', 'bbbbb', 'ccccc'], why: 'w' };
+  const giveaway = { ...fair, correct: 'a very long and detailed right answer that stands out' };
+  const data = qs => ({ summary: 'S', points: ['P'], questions: qs });
+  assert.equal(tidy(data([fair, fair, fair, giveaway])).questions.length, 3);
+  assert.equal(tidy(data([fair, fair, giveaway])).questions.length, 3);
+});

@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS flows (book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, chapter_idx INTEGER NOT NULL, data TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (book_id, chapter_idx));
