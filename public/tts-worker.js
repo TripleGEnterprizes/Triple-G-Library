@@ -1,4 +1,6 @@
 // Runs the Kokoro voice away from the screen so the app stays responsive. Returns MP3 pieces.
+import { withBackup } from './voice-files.js';
+self.fetch = withBackup(self.fetch.bind(self));
 const MODEL = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 let ready;
 function load(fast) {
