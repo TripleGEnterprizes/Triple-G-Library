@@ -67,3 +67,10 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 .quiz .right { color: var(--accent); }
 .quiz .wrong { color: var(--bad); }
 .quiz .result { font-weight: 700; }
+#overallbar { margin-bottom: 14px; }
+#autoplay { margin: 4px 0 10px; display: block; }
+#ask { margin-bottom: 12px; }
+#ask form { margin-top: 10px; }
+.answer { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; overflow-wrap: anywhere; }
+.answer details { margin-bottom: 8px; }
+.answer blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--accent); white-space: pre-line; }

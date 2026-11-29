@@ -6,6 +6,8 @@ import { makeAudio, VOICES } from './audio.js';
 import * as offline from './offline.js';
 import * as outbox from './outbox.js';
 import * as course from './course.js';
+import { percent, teachable } from './percent.js';
+import { find } from './search.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
@@ -50,7 +52,8 @@ async function open(name) {
     if (!e.offline) throw e;
     say('You are offline. Showing downloaded books.');
     books = saved.map(m => { const p = outbox.pending()[`books/${m.id}/progress`]?.body || m.progress;
-      return { ...m, chapter_count: m.chapters.length, chapter_idx: p ? p.chapter ?? p.chapter_idx : null, owned: 1, canDelete: false }; });
+      const progress = p ? { chapter_idx: p.chapter ?? p.chapter_idx, position: p.position } : null;
+      return { ...m, chapter_count: m.chapters.length, chapter_idx: progress?.chapter_idx ?? null, percent: percent({ ...m, progress }), owned: 1, canDelete: false }; });
   }
   draw();
 }
@@ -67,7 +70,8 @@ function bookCard(b) {
   const info = el('div', {}, el('h3', { textContent: b.title }),
     el('p', { className: 'note', textContent: [b.author, b.kind === 'course' ? 'Course' : ''].filter(Boolean).join(', ') }),
     el('p', { className: 'note', textContent: [status, downloaded.has(b.id) ? 'downloaded' : ''].filter(Boolean).join(', ') }));
-  if (reading) info.append(el('progress', { max: b.chapter_count, value: b.chapter_idx + 1, ariaLabel: 'Reading progress' }));
+  if (b.chapter_count && (reading || b.percent)) info.append(el('p', { className: 'note', textContent: `${b.percent || 0}% complete` }),
+    el('progress', { max: 100, value: b.percent || 0, ariaLabel: `${b.title}: ${b.percent || 0}% complete` }));
   const actions = el('div', { className: 'actions' });
   const action = (text, style, onclick) => actions.append(el('button', { className: `btn ${style}`, textContent: text, onclick: run(onclick) }));
   if (b.chapter_count) action(reading ? 'Continue' : 'Read', 'primary', () => read(b.id));
@@ -194,8 +198,9 @@ $('#review').onsubmit = async ev => {
       $('#bar').value = (i + 1) / list.length;
     }
     await api(`books/${id}/finish`, { method: 'POST', body: { count: list.length } });
+    const saved = $('#title').value;
     await forget(imported.hash);
-    $('#review').hidden = true; await open('mine'); say('Book saved.');
+    $('#review').hidden = true; await open('mine'); say(`"${saved}" saved to the library.`);
   } catch (e) { say(e.message + ' Press save to try again.'); }
   finally { button.disabled = false; $('#bar').hidden = true; }
 };
@@ -213,6 +218,11 @@ function textSpan() {
   const box = $('#text').getBoundingClientRect();
   return [box.top + scrollY, box.height - innerHeight];
 }
+function drawOverall() {
+  const value = percent({ ...current, progress: current.progress });
+  $('#overallbar').value = value;
+  $('#overalltext').textContent = `${current.kind === 'course' ? 'Course' : 'Book'} ${value}% complete`;
+}
 function remember(heard) {
   if (!current || !ready || $('#reader').hidden && player.paused) return;
   // While listening, the place in the audio counts; otherwise the place in the chapter text
@@ -220,7 +230,7 @@ function remember(heard) {
   const position = Math.min(1, Math.max(0, (heard ?? (length > 0 ? (scrollY - top) / length : 0)) || 0)), at = Date.now();
   outbox.add(path('progress'), 'PUT', { chapter: chapterIdx, position, at });
   current.progress = { chapter_idx: chapterIdx, position, updated_at: at };
-  later();
+  drawOverall(); later();
 }
 const chapterName = c => `${current.done.includes(c.idx) ? '✓ ' : ''}${current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
 async function loadBook(id) {
@@ -248,7 +258,7 @@ async function loadChapter(i, position = 0) {
   $('#sidemode').value = sidePref() ? 'end' : 'off'; $('#sidenotes').hidden = !side || !sidePref();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
-  drawModule(); drawLesson(); drawTest(); drawListen();
+  drawModule(); drawOverall(); drawLesson(); drawTest(); drawListen();
   const [top, length] = textSpan();
   scrollTo(0, position > 0.001 ? top + position * Math.max(0, length) : 0); ready = true;
   if (audioUrl == null) remember(position);
@@ -261,6 +271,8 @@ async function read(id) {
   $('#chapter').replaceChildren(...current.chapters.map(c => new Option(chapterName(c), c.idx)));
   show('reader'); drawDownload();
   const local = outbox.pending()[`books/${id}/progress`]?.body, saved = current.progress;
+  if (local && (!saved || local.at > saved.updated_at)) current.progress = { chapter_idx: local.chapter, position: local.position, updated_at: local.at };
+  resetAsk();
   const p = local && (!saved || local.at > saved.updated_at) ? local : saved && { chapter: saved.chapter_idx, position: saved.position };
   const heard = outbox.pending()[`books/${id}/listening`]?.body, kept = current.listening;
   heardElsewhere = heard && (!kept || heard.at > kept.updated_at) ? heard : kept && { chapter: kept.chapter_idx, position: kept.position, at: kept.updated_at };
@@ -286,14 +298,16 @@ function drawModule() {
   if (!isCourse) return;
   $('#donebtn').textContent = done ? 'Completed. Mark as not done' : 'Mark module complete';
   $('#donebtn').classList.toggle('primary', !done);
-  $('#modules').max = current.chapters.length; $('#modules').value = current.done.length;
-  $('#modulecount').textContent = `${current.done.length} of ${current.chapters.length} modules complete`;
+  const modules = teachable(current.chapters), finished = modules.filter(c => current.done.includes(c.idx)).length;
+  $('#modules').max = modules.length || 1; $('#modules').value = finished;
+  $('#modulecount').textContent = `${finished} of ${modules.length} modules complete`;
+  $('#donebtn').hidden = current.chapters[chapterIdx].title === 'Front matter';
   [...$('#chapter').options].forEach((o, n) => { o.textContent = chapterName(current.chapters[n]); });
 }
 $('#donebtn').onclick = () => {
   const done = current.done.includes(chapterIdx);
   current.done = done ? current.done.filter(n => n !== chapterIdx) : [...current.done, chapterIdx];
-  outbox.add(path('done'), done ? 'DELETE' : 'PUT'); keepState(); drawModule(); later();
+  outbox.add(path('done'), done ? 'DELETE' : 'PUT'); keepState(); drawModule(); drawOverall(); later();
 };
 
 // ---- Lessons, quizzes and the course test ----
@@ -343,6 +357,53 @@ function drawTest() {
   };
 }
 
+// ---- Questions about the book ----
+let askTexts;
+function resetAsk() { askTexts = null; $('#answers').replaceChildren(); $('#question').value = ''; $('#askmsg').textContent = ''; }
+// All chapter text for searching, from the download when there is one
+async function bookTexts(book, progress) {
+  const out = [];
+  for (const [n, c] of book.chapters.entries()) {
+    if (c.title === 'Front matter') continue;
+    progress(`Reading the book: ${n + 1} of ${book.chapters.length}…`);
+    const saved = await offline.chapter(user, book.id, c.idx).catch(() => null) || await api(`books/${book.id}/chapters/${c.idx}`);
+    out.push({ idx: c.idx, text: saved.text });
+  }
+  return out;
+}
+function answerCard(question, reply, found) {
+  const used = reply.sources.length ? reply.sources : reply.found ? found.map((_, i) => i + 1) : [];
+  const sources = used.map(n => {
+    const p = found[n - 1], c = current.chapters[p.chapter];
+    const where = `${c.title}${c.start_page ? `, in PDF pages ${c.start_page} to ${c.end_page}` : ''}`;
+    return el('details', {}, el('summary', { textContent: `Source ${n}: ${where}` }), el('blockquote', { textContent: p.text.trim() }),
+      el('button', { type: 'button', className: 'btn', textContent: 'Show in chapter', onclick: run(async () => {
+        await loadChapter(p.chapter, p.position);
+        const box = $('#text').getBoundingClientRect(); scrollTo(0, box.top + scrollY + p.position * box.height - 90);
+      }) }));
+  });
+  return el('div', { className: 'answer' }, el('h4', { textContent: question }),
+    ...reply.answer.split(/\n+/).map(textContent => el('p', { textContent })), ...sources);
+}
+$('#askform').onsubmit = run(async ev => {
+  ev.preventDefault();
+  const book = current, question = $('#question').value.trim(), status = t => { if (current === book) $('#askmsg').textContent = t; };
+  if (!question) return;
+  $('#askbtn').disabled = true;
+  try {
+    const texts = askTexts || await bookTexts(book, status);
+    if (current !== book) return;
+    askTexts = texts;
+    const found = find(question, texts);
+    if (!found.length) return status('Nothing in this book matches those words. Try words the book would use.');
+    status('Writing the answer…');
+    const reply = await api(`books/${book.id}/ask`, { method: 'POST', body: { question, passages: found.map(({ chapter, start, end }) => ({ chapter, start, end })) } });
+    if (current !== book) return;
+    $('#answers').prepend(answerCard(question, reply, found)); $('#question').value = ''; status('');
+  } catch (e) { status(e.message); }
+  finally { $('#askbtn').disabled = false; }
+});
+
 // ---- Listening ----
 function stopAudio() {
   player.pause(); player.removeAttribute('src'); player.load();
@@ -389,10 +450,24 @@ function saveListen() {
 }
 player.ontimeupdate = () => { if (!player.paused && Date.now() - lastSaved > 5000) { lastSaved = Date.now(); saveListen(); } };
 player.onpause = () => { if (!player.ended) saveListen(); };
+let autoplay = pref('autoplay') === 'on';
+function drawAutoplay() {
+  $('#autoplay').textContent = `Autoplay chapters: ${autoplay ? 'on' : 'off'}`;
+  $('#autoplay').setAttribute('aria-pressed', autoplay); $('#autoplay').classList.toggle('primary', autoplay);
+}
+$('#autoplay').onclick = run(async () => {
+  autoplay = !autoplay; pref('autoplay', autoplay ? 'on' : 'off'); drawAutoplay();
+  // Turning it on starts this chapter, so one tap is enough
+  if (autoplay && current.chapters[chapterIdx]?.audio) { if (audioUrl) await player.play().catch(() => {}); else await playAudio(); }
+});
+drawAutoplay();
 player.onended = run(async () => {
   pref(listenKey(), null);
   const next = chapterIdx + 1;
-  if (current.chapters[next]?.audio && !$('#reader').hidden) { await loadChapter(next); await playAudio(); }
+  if (!autoplay || $('#reader').hidden || !current.chapters[next]) return;
+  await loadChapter(next);
+  if (current.chapters[next].audio) await playAudio();
+  else say(`Autoplay stopped: "${current.chapters[next].title}" has no audio yet.`);
 });
 $('#speed').value = pref('speed') || '1';
 $('#speed').onchange = () => { pref('speed', $('#speed').value); player.playbackRate = Number($('#speed').value); };
@@ -408,16 +483,18 @@ let making;
 $('#voice').replaceChildren(...VOICES.map(([v, name]) => new Option(name, v)));
 $('#voice').value = pref('voice') || VOICES[0][0];
 $('#voice').onchange = () => pref('voice', $('#voice').value);
-navigator.gpu?.requestAdapter().then(a => { if (a) $('#fastpick').hidden = false; }).catch(() => {});
+navigator.gpu?.requestAdapter().then(a => { if (a) { $('#fastpick').hidden = false; $('#fast').checked = pref('fast') !== 'off'; } }).catch(() => {});
+$('#fast').onchange = () => pref('fast', $('#fast').checked ? 'on' : 'off');
 async function create(bookId, title, list) {
   if (making) return say('Audio is already being made. Stop it first, or wait for it to finish.');
   const job = making = new AbortController(), voice = $('#voice').value, fast = $('#fast').checked && !$('#fastpick').hidden;
   const status = t => { $('#jobtext').textContent = t; };
   $('#job').hidden = false; $('#jobbar').value = 0; $('#jobstop').textContent = 'Stop';
-  let finished = 0;
+  const made = [], name = c => `${current?.id === bookId && current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
+  const names = list.map(name);
   try {
     for (const [n, c] of list.entries()) {
-      const label = `${title}: chapter ${n + 1} of ${list.length}`;
+      const label = `"${title}", ${names[n]} (${n + 1} of ${list.length})`;
       status(`${label}. Preparing…`);
       const latest = await api('books/' + bookId);
       if (!latest.chapters[c.idx]?.audio) {
@@ -433,12 +510,13 @@ async function create(bookId, title, list) {
         catch (e) { if (e.status !== 409) throw e; } // someone else saved it first
         await result.forget();
       }
-      finished++;
+      made.push(names[n]);
       if (current?.id === bookId) { current.chapters[c.idx].audio = 1; if (chapterIdx === c.idx) drawListen(); }
     }
-    status(`Audio is ready for ${finished} ${finished === 1 ? 'chapter' : 'chapters'}.`);
+    status(`Audio is ready for "${title}": ${made.length === 1 ? made[0] : `${made.length} chapters, ${made[0]} to ${made.at(-1)}`}.`);
   } catch (e) {
-    status(job.signal.aborted ? 'Stopped. Create audio again to continue where you left off.' : `${e.message} Finished parts are kept: create audio again to continue.`);
+    status(job.signal.aborted ? `Stopped making audio for "${title}". Create audio again to continue where you left off.`
+      : `Audio for "${title}" stopped. ${e.message} ${fast ? 'If this repeats, untick the graphics chip. ' : ''}Finished parts are kept: create audio again to continue.`);
   } finally { making = null; $('#jobstop').textContent = 'Close'; }
 }
 $('#jobstop').onclick = () => { if (making) making.abort(); else $('#job').hidden = true; };
@@ -452,13 +530,13 @@ function drawDownload() {
   $('#download').hidden = !clerk; $('#undownload').hidden = !have;
 }
 $('#download').onclick = run(async () => {
-  const id = current.id, button = $('#download'); button.disabled = true;
+  const id = current.id, title = current.title, button = $('#download'); button.disabled = true;
   try {
     await sync();
     await offline.save(user, id, {
       book: () => api('books/' + id), chapter: i => api(`books/${id}/chapters/${i}`), audio: i => api(`books/${id}/chapters/${i}/audio`, { blob: true }),
     }, f => { button.textContent = `Downloading ${Math.round(f * 100)}%`; });
-    downloaded.add(id); say('Downloaded. You can read it without a connection.');
+    downloaded.add(id); say(`"${title}" is downloaded. You can read it without a connection.`);
   } catch (e) {
     throw e.name === 'QuotaExceededError' ? new Error('This device is out of space for downloads.') : e;
   } finally { button.disabled = false; drawDownload(); }

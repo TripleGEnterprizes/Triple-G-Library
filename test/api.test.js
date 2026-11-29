@@ -72,7 +72,16 @@ test('upload, share, progress and delete', async () => {
     assert.deepEqual(scored.scores[0], { score: 1, total: 3, best: 100 });
     assert.deepEqual((await call('u1', 'GET', `books/${id}`)).scores, {});
     await call('u1', 'DELETE', `books/${id}/lessons/0`);
-    await env.DB.prepare('UPDATE ai_use SET count = 20').run();
+    const listed = (await call('u2', 'GET', 'books?scope=all')).books[0];
+    assert.equal(typeof listed.percent, 'number');
+    const lessonAI = env.AI.run;
+    env.AI.run = async (model, input) => { assert.ok(input.messages[1].content.includes('[1] Words')); return { response: { found: true, answer: 'Because.', sources: [1, 9] } }; };
+    const asked = await call('u2', 'POST', `books/${id}/ask`, { question: 'Why?', passages: [{ chapter: 0, start: 0, end: 80 }] });
+    assert.deepEqual([asked.status, asked.sources], [200, [1]]);
+    assert.equal((await call('u2', 'POST', `books/${id}/ask`, { question: 'Why?', passages: [{ chapter: 0, start: 0, end: 5000 }] })).status, 400);
+    env.AI.run = lessonAI;
+    await env.DB.prepare('UPDATE ai_use SET count = 80').run();
+    assert.equal((await call('u2', 'POST', `books/${id}/ask`, { question: 'Why?', passages: [{ chapter: 0, start: 0, end: 80 }] })).status, 429);
     assert.equal((await call('u1', 'POST', `books/${id}/lessons/0`)).status, 429);
     assert.equal(aiCalls, 1);
     assert.equal((await call('u2', 'DELETE', `books/${id}`)).status, 403);

@@ -1,6 +1,7 @@
 // Writes one module's lesson and quiz with Cloudflare's built-in AI.
 export const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-export const DAILY_LIMIT = 20; // keeps usage near Cloudflare's free daily allowance
+// Daily AI budget, chosen to stay near Cloudflare's free allowance: a lesson costs 4, a question 1
+export const DAILY_UNITS = 80, LESSON_COST = 4, QUESTION_COST = 1;
 const MAX_CHARS = 30000;
 
 /** Long chapters are sampled evenly from start to end so the model can read them. */

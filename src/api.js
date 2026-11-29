@@ -1,9 +1,15 @@
-import { writeLesson, DAILY_LIMIT } from './lessons.js';
+import { writeLesson, DAILY_UNITS, LESSON_COST, QUESTION_COST } from './lessons.js';
+import { answer } from './ask.js';
+import { percent } from '../public/percent.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300;
 const isAdmin = (env, u) => (env.ADMIN_USER_IDS || '').split(',').map(s => s.trim()).includes(u);
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const int = v => Number.isInteger(v) && v >= 0;
+const LATER = 'Try again after midnight UTC.';
+/** Counts the cost before calling the AI, so the daily budget cannot be passed. */
+const spend = (db, cost) => db.prepare(`INSERT INTO ai_use (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + excluded.count WHERE count + excluded.count <= ${DAILY_UNITS} RETURNING count`)
+  .bind(new Date().toISOString().slice(0, 10), cost).first();
 
 export async function handle(req, env, user) {
   const url = new URL(req.url), p = url.pathname.split('/').filter(Boolean).slice(1), m = req.method;
@@ -21,7 +27,13 @@ export async function handle(req, env, user) {
        LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?1
        WHERE (b.status = 'ready' OR b.owner_id = ?1) ${mine ? 'AND (b.owner_id = ?1 OR s.user_id IS NOT NULL)' : ''}
        ORDER BY b.title COLLATE NOCASE`).bind(user).all();
-    return json({ books: results.map(b => ({ ...b, canDelete: !!b.owned || isAdmin(env, user) })) });
+    const [chapters, done] = await db.batch([
+      db.prepare('SELECT book_id, idx, title, char_count FROM chapters'),
+      db.prepare('SELECT book_id, chapter_idx FROM done WHERE user_id = ?').bind(user),
+    ]);
+    return json({ books: results.map(b => ({ ...b, canDelete: !!b.owned || isAdmin(env, user),
+      percent: percent({ kind: b.kind, chapters: chapters.results.filter(c => c.book_id === b.id), done: done.results.filter(d => d.book_id === b.id).map(d => d.chapter_idx),
+        progress: b.chapter_idx == null ? null : b }) })) });
   }
 
   // Start (or restart) an upload
@@ -192,18 +204,31 @@ export async function handle(req, env, user) {
     if (!file) return json({ error: 'Not found' }, 404);
     const body = await file.text();
     if (body.trim().length < 300) return json({ error: 'This module is too short for a lesson' }, 400);
-    // Count the attempt before calling the AI, so the daily limit cannot be passed
-    const day = new Date().toISOString().slice(0, 10);
-    const used = await db.prepare(`INSERT INTO ai_use (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1 WHERE count < ${DAILY_LIMIT} RETURNING count`).bind(day).first();
-    const later = 'Try again after midnight UTC.';
-    if (!used) return json({ error: `The daily lesson limit is used up. ${later}` }, 429);
+    if (!await spend(db, LESSON_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
     let lesson;
     try { lesson = await writeLesson(env.AI, chapter.title, body); }
-    catch (e) { console.error(e); return json({ error: `The AI could not write this lesson. Try again; if it keeps failing, today's free allowance may be used up. ${later}` }, 502); }
+    catch (e) { console.error(e); return json({ error: `The AI could not write this lesson. Try again; if it keeps failing, today's free allowance may be used up. ${LATER}` }, 502); }
     if (!lesson) return json({ error: 'The AI returned an unusable lesson. Try again.' }, 502);
     await db.prepare('INSERT OR IGNORE INTO lessons (book_id, chapter_idx, data, created_by, created_at) VALUES (?,?,?,?,?)')
       .bind(id, idx, JSON.stringify(lesson), user, Date.now()).run();
     return json({ lesson: JSON.parse((await saved()).data) }, 201);
+  }
+
+  // Questions are answered from passages the reader's device picked; the text is re-read here
+  if (sub === 'ask' && n === undefined && m === 'POST') {
+    const b = await req.json().catch(() => ({}));
+    const question = str(b.question, 500), picked = Array.isArray(b.passages) ? b.passages : [];
+    const sound = p => int(p?.chapter) && p.chapter < book.chapter_count && int(p.start) && int(p.end) && p.end > p.start && p.end - p.start <= 1500;
+    if (book.status !== 'ready' || !question || !picked.length || picked.length > 6 || !picked.every(sound)) return json({ error: 'Bad question' }, 400);
+    const texts = new Map();
+    for (const i of new Set(picked.map(p => p.chapter))) texts.set(i, await (await env.FILES.get(`books/${id}/ch${i}.txt`))?.text() || '');
+    const parts = picked.map(p => texts.get(p.chapter).slice(p.start, p.end));
+    if (parts.some(t => !t.trim())) return json({ error: 'The book changed. Open it again.' }, 400);
+    if (!await spend(db, QUESTION_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
+    let reply;
+    try { reply = await answer(env.AI, question, parts); }
+    catch (e) { console.error(e); return json({ error: `The AI could not answer. Try again; if it keeps failing, today's free allowance may be used up. ${LATER}` }, 502); }
+    return reply ? json(reply) : json({ error: 'The AI returned an unusable answer. Try again.' }, 502);
   }
 
   // Private scores: one per module quiz, plus "final" for the course test

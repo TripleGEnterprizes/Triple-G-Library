@@ -55,6 +55,7 @@
     <section id="reader" hidden>
       <button class="btn link" id="back">Back to library</button>
       <h2 id="booktitle"></h2>
+      <p class="note" id="overalltext"></p><progress id="overallbar" max="100" value="0" aria-label="Completion"></progress>
       <div class="actions"><button type="button" class="btn" id="download">Download for offline</button><button type="button" class="btn link" id="undownload" hidden>Remove download</button></div>
       <select id="chapter" aria-label="Chapter"></select>
       <div class="card" id="listen">
@@ -63,6 +64,7 @@
         <button type="button" class="btn primary" id="loadaudio" hidden>Play audio</button>
         <div id="player" hidden><audio id="audio" controls preload="metadata"></audio>
           <label>Speed <select id="speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label></div>
+        <button type="button" class="btn" id="autoplay" aria-pressed="false">Autoplay chapters: off</button>
         <details id="make"><summary>Create audio</summary>
           <p class="note">Your device makes the audio. The first time downloads the voice (about 90 MB). Long books take hours, so a computer works best. Everyone can listen once a chapter is saved.</p>
           <label>Voice <select id="voice"></select></label>
@@ -71,6 +73,11 @@
         </details>
         <button type="button" class="btn link danger" id="delaudio" hidden>Delete this chapter's audio</button>
       </div>
+      <details class="card" id="ask"><summary>Ask about this book</summary>
+        <form id="askform"><label>Your question <textarea id="question" rows="2" maxlength="500" required></textarea></label>
+          <button type="submit" class="btn primary" id="askbtn">Ask</button></form>
+        <p class="note" id="askmsg" role="status"></p><div id="answers"></div>
+        <p class="note">Answers are written by AI from passages in this book. Check them against the sources. Needs a connection.</p></details>
       <label id="sidepick" hidden>Side notes <select id="sidemode"><option value="off">Off</option><option value="end">End of chapter</option></select></label>
       <article id="text" class="card"></article>
       <section id="sidenotes" class="card" hidden><h3>Side notes</h3><div id="sidetext"></div></section>

@@ -40,7 +40,14 @@ export async function makeAudio({ key, text, voice, fast = false, signal, onProg
       let blob = have.has(k) ? await store.get('parts', k) : null;
       if (!blob) {
         let from = performance.now(); // the first voice download is not counted in the estimate
-        blob = await speak({ text: piece, voice, fast }, signal, f => { from = performance.now(); onProgress({ fraction: done / total, model: f }); });
+        // The voice download can drop on the first try, so try a few times
+        for (let attempt = 1; ; attempt++) {
+          try { blob = await speak({ text: piece, voice, fast }, signal, f => { from = performance.now(); onProgress({ fraction: done / total, model: f }); }); break; }
+          catch (e) {
+            if (attempt >= 3 || !/fetch|network/i.test(e.message)) throw e;
+            await new Promise(r => setTimeout(r, attempt * 2000)); from = performance.now();
+          }
+        }
         spent += performance.now() - from; made += piece.length;
         await store.put('parts', k, blob);
       }
