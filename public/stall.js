@@ -31,3 +31,15 @@ export function nextTry(error, fast, failed) {
   if (fast) { failed.voice = 0; return { fast: false, wait: 1000 }; }
   return null;
 }
+
+/** Whether the next chapter should try the graphics chip: yes, until it has failed on two chapters in a row.
+ *  ran(tried, kept) is told how each chapter went. */
+export function chip(wanted) {
+  let missed = 0;
+  return {
+    use: () => wanted && missed < 2,
+    /** One more failure now would turn it off */
+    failedLast: () => missed === 1,
+    ran(tried, kept) { if (tried) missed = kept ? 0 : missed + 1; return missed; },
+  };
+}

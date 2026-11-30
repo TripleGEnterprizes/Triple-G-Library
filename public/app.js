@@ -1,6 +1,7 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText, spans } from './chapters.js';
 import { courseQuestions } from './questions.js';
+import { chip } from './stall.js';
 import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
 import { makeAudio, previewVoice, VOICES } from './audio.js';
@@ -936,7 +937,8 @@ async function create(bookId, title, list, voice = $('#voice').value) {
   if (making || previewing) return;
   stopPreview();
   const job = making = new AbortController();
-  let fast = useFast(), slower = '';
+  const graphicsChip = chip(useFast());
+  let fast = graphicsChip.use(), slower = '';
   let outcome = 'failed';
   const status = t => { $('#jobtext').textContent = t; };
   const started = Date.now();
@@ -963,9 +965,16 @@ async function create(bookId, title, list, voice = $('#voice').value) {
       if (latest.revision !== revision) throw rebuilt();
       if (!latest.chapters[c.idx]?.audio) {
         const { text } = await api(`books/${bookId}/chapters/${c.idx}`);
+        // Each chapter gives the graphics chip a fresh chance, unless it has just failed twice running
+        const tried = fast = graphicsChip.use(), after = list.length - n - 1;
+        if (tried) slower = '';
         const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, fast, signal: job.signal, onProgress: p => {
           moved = Date.now(); left = p.secondsLeft ?? null;
-          if (p.stage === 'slower') { fast = false; slower = ' The graphics chip kept failing, so this is carrying on without it. It will be slower.'; return tick(); }
+          if (p.stage === 'slower') {
+            fast = false;
+            slower = ` The graphics chip kept failing, so this chapter is carrying on without it. It will be slower.${graphicsChip.failedLast() ? ' It stays off for the rest of this job.' : after ? ' The next chapter tries it again.' : ''}`;
+            return tick();
+          }
           if (p.secondsPerCharacter) pref(speedKey(p.fast), String(p.secondsPerCharacter));
           if (p.stage === 'download') { $('#jobbar').value = p.model; return status(`Downloading the voice (first time only): ${Math.round(p.model * 100)}%`); }
           if (p.stage === 'starting') { $('#jobbar').removeAttribute('value'); return status(`${label}. Starting the voice. This can take a minute…`); }
@@ -974,7 +983,7 @@ async function create(bookId, title, list, voice = $('#voice').value) {
           status(`${label}. ${finished} of ${p.parts} parts made (${share && share < 10 ? share.toFixed(1) : Math.floor(share)}%)${finished < p.parts ? `, making part ${finished + 1}` : ''}.`);
           tick();
         } });
-        fast = result.fast; // stay without the graphics chip for the chapters that follow
+        graphicsChip.ran(tried, result.fast); fast = result.fast;
         if (result.blob.size > 95 * 1024 * 1024) throw new Error(`"${c.title}" is too long to save as one audio file. Split it into smaller chapters.`);
         status(`${label}. Saving…`); moved = Date.now(); left = null;
         if ((await api('books/' + bookId)).revision !== revision) throw rebuilt();

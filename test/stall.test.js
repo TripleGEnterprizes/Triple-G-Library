@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { watch, limit, nextTry } from '../public/stall.js';
+import { watch, limit, nextTry, chip } from '../public/stall.js';
 test('silence is noticed, sleep is not counted', t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   let now = 0, stalls = 0;
@@ -24,4 +24,12 @@ test('a stuck voice is restarted, then run without the graphics chip, then given
   const net = { network: 0, voice: 0 }, drop = new Error('Failed to fetch');
   assert.ok(nextTry(drop, true, net).fast && nextTry(drop, true, net).fast);
   assert.equal(nextTry(drop, true, net), null);
+});
+test('the graphics chip is tried again each chapter until two in a row fail', () => {
+  const c = chip(true);
+  c.ran(true, false); assert.ok(c.use() && c.failedLast());
+  c.ran(true, true); c.ran(true, false); assert.ok(c.use()); // not in a row
+  c.ran(true, false); assert.ok(!c.use());
+  c.ran(false, false); assert.ok(!c.use());
+  assert.ok(!chip(false).use());
 });
