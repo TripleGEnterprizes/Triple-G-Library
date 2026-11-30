@@ -74,6 +74,8 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u2', 'POST', `books/${id}/lessons/0?replace=1`)).status, 403);
     await call('u2', 'PUT', `books/${id}/scores/0`, { score: 3, total: 3, best: 100, at: now });
     await call('u2', 'PUT', `books/${id}/scores/0`, { score: 1, total: 3, best: 33, at: now + 1 });
+    assert.equal((await call('u2', 'PUT', `books/${id}/scores/p1`, { score: 40, total: 59, best: 68, at: now })).status, 200);
+    assert.equal((await call('u2', 'PUT', `books/${id}/scores/p50`, { score: 1, total: 2, best: 50, at: now })).status, 400);
     assert.equal((await call('u2', 'PUT', `books/${id}/scores/final`, { score: 4, total: 3, best: 1, at: now })).status, 400);
     const scored = await call('u2', 'GET', `books/${id}`);
     assert.deepEqual(scored.scores[0], { score: 1, total: 3, best: 100 });
@@ -85,7 +87,8 @@ test('upload, share, progress and delete', async () => {
     assert.ok((await call('u2', 'GET', `books/${id}`)).lessons[0] && (await call('u2', 'GET', `books/${id}`)).scores[0]);
     env.AI.run = working;
     assert.equal((await call('u1', 'POST', `books/${id}/lessons/0?replace=1`)).status, 201);
-    assert.deepEqual((await call('u2', 'GET', `books/${id}`)).scores, {});
+    // Practice test scores do not depend on the lesson
+    assert.deepEqual(Object.keys((await call('u2', 'GET', `books/${id}`)).scores), ['p1']);
     await call('u1', 'DELETE', `books/${id}/lessons/0`);
     const listed = (await call('u2', 'GET', 'books?scope=all')).books[0];
     assert.equal(typeof listed.percent, 'number');

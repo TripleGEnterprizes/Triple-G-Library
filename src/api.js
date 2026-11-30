@@ -380,10 +380,10 @@ export async function handle(req, env, user) {
     }
   }
 
-  // Private scores: one per module quiz, plus "final" for the course test
+  // Private scores: one per module quiz, "p1" and up for the book's practice tests, and "final" for the course test
   if (sub === 'scores' && !part && m === 'PUT') {
     const b = await req.json().catch(() => ({}));
-    const known = n === 'final' || (/^\d{1,3}$/.test(n || '') && Number(n) < book.chapter_count);
+    const known = n === 'final' || /^p([1-9]|[1-4]\d)$/.test(n || '') || (/^\d{1,3}$/.test(n || '') && Number(n) < book.chapter_count);
     if (!known || !int(b.score) || !int(b.total) || !b.total || b.total > 100 || b.score > b.total || !int(b.best) || b.best > 100 || !int(b.at))
       return json({ error: 'Bad score' }, 400);
     if (stale(b)) return changed();

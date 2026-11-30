@@ -12,9 +12,22 @@ export const scoreText = s => !s ? '' : s.best === 100 ? `Learned: every questio
 
 /** The same question with its answers in a new order, so a retry tests the answer and not its position. */
 export function reordered(q, random = Math.random) {
+  // "Both A and B" only makes sense in the printed order
+  if (q.options.some(o => /\b(all|none|both|neither) of the (above|these)\b|\b(both|neither) [A-E]\b|\b[A-E] (and|or) [A-E]\b/.test(o))) return q;
   const order = shuffled(q.options.map((_, i) => i), random);
   return { ...q, options: order.map(i => q.options[i]), answer: order.indexOf(q.answer) };
 }
+
+/** A fresh mixed set for one module: the book's own questions, fill-ins and AI situations. */
+export function mixed({ ai = [], book = [], fill = [] }, size = 20, random = Math.random) {
+  const piles = [book, fill, ai].map(p => shuffled(p, random)), first = [9, 5, 6].map(n => Math.round(n * size / 20));
+  const out = piles.flatMap((p, i) => p.splice(0, first[i]));
+  // Kinds that run short are made up from the others
+  for (const p of piles) out.push(...p.splice(0, Math.max(0, size - out.length)));
+  return shuffled(out.slice(0, size), random).map(q => reordered(q, random));
+}
+const origin = q => q.from === 'book' ? `From the book's own questions${q.test ? `, ${q.test}` : ''}.`
+  : q.from === 'fill' ? 'Built from this sentence in the chapter:' : q.quote ? 'AI question. Its sentence from the chapter:' : '';
 
 /** Takes turns between the lessons, so every module is in the course test. */
 export function testQuestions(lessons, random = Math.random) {
@@ -24,8 +37,9 @@ export function testQuestions(lessons, random = Math.random) {
 }
 
 /** Missed questions come back until each has been answered correctly.
- *  onScore(firstTry, total, learned) is called after the first try and again once everything is learned. */
-export function quiz(questions, onScore) {
+ *  onScore(firstTry, total, learned) is called after the first try and again once everything is learned.
+ *  another(), if given, picks a new set to try afterwards. */
+export function quiz(questions, onScore, another) {
   const total = questions.length;
   let first;
   const round = asked => {
@@ -41,7 +55,8 @@ export function quiz(questions, onScore) {
         const q = asked[n], inputs = [...set.querySelectorAll('input')], picked = inputs.findIndex(i => i.checked), right = picked === q.answer;
         if (!right) missed.push(q);
         inputs.forEach(i => { i.disabled = true; });
-        set.append(el('p', { className: right ? 'right' : 'wrong', textContent: `${right ? 'Correct.' : `Not quite. The answer is: ${q.options[q.answer]}.`} ${q.why}` }),
+        set.append(el('p', { className: right ? 'right' : 'wrong', textContent: `${right ? 'Correct.' : `Not quite. The answer is: ${q.options[q.answer]}.`} ${q.why || ''}` }),
+          ...(origin(q) ? [el('p', { className: 'note', textContent: origin(q) })] : []),
           ...(q.quote ? [el('blockquote', { textContent: q.quote })] : []));
       });
       check.hidden = true;
@@ -49,7 +64,10 @@ export function quiz(questions, onScore) {
       if (initial) first = asked.length - missed.length;
       if (!missed.length) {
         result.textContent = initial ? `All ${total} correct on the first try. Learned.` : `Learned. You have now answered all ${total} correctly.`;
-        form.append(button('Start again', 'big', () => form.replaceWith(quiz(questions, onScore))));
+        form.append(button(another ? 'Try another set' : 'Start again', 'big', () => {
+          const next = quiz(another ? another() : questions, onScore, another);
+          form.replaceWith(next); next.scrollIntoView({ block: 'start' });
+        }));
         onScore(first, total, true);
         return;
       }
@@ -65,21 +83,48 @@ export function quiz(questions, onScore) {
   return round(questions);
 }
 
-/** actions: {create(), replace(), score(first, total, learned)}; create and replace are omitted when not possible. */
-export function lesson(data, score, actions) {
-  if (!data) {
-    if (!actions.create) return [el('p', { className: 'note', textContent: 'No lesson for this module yet. Reconnect to create one.' })];
-    return [el('p', { className: 'note', textContent: 'Cloudflare AI writes a short lesson and a quiz from this chapter, then checks each answer against it. Everyone shares it.' }), button('Create lesson and quiz', 'primary', actions.create)];
+const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+/** The ways to be quizzed on one module. bank: {book, fill, tests}, or null while the book is being read. */
+function quizzes(data, scores, bank, save) {
+  if (!bank) return [el('p', { className: 'note', textContent: 'Reading the book for its questions…' })];
+  const pile = { ai: data?.questions || [], book: bank.book || [], fill: bank.fill || [] };
+  const total = pile.ai.length + pile.book.length + pile.fill.length, out = [];
+  if (bank.failed) out.push(el('p', { className: 'note', textContent: "The book's own questions need a connection, or the book downloaded. Open it again to retry." }));
+  const scored = (key, label, questions, another) => {
+    const saved = el('p', { className: 'note', textContent: scoreText(scores[key]) });
+    const start = button(label, 'primary', () => start.replaceWith(quiz(questions(), (n, of, learned) => { saved.textContent = scoreText(save(key, n, of, learned)); }, another)));
+    return [saved, start];
+  };
+  if (total) {
+    const size = Math.min(20, total), kinds = [pile.book.length && `${pile.book.length} from the book's own questions`, pile.fill.length && count(pile.fill.length, 'fill-in'), pile.ai.length && `${pile.ai.length} written by AI`].filter(Boolean);
+    out.push(el('p', { className: 'note', textContent: `${count(total, 'question')} for this module: ${kinds.join(', ')}.` }),
+      ...scored(bank.key, `Take the quiz (${count(size, 'question')})`, () => mixed(pile), total > size ? () => mixed(pile) : null));
+    if (pile.book.length > size) {
+      const every = button(`Practice all ${pile.book.length} book questions (not scored)`, 'link', () => every.replaceWith(quiz(shuffled(pile.book).map(q => reordered(q)), () => {})));
+      out.push(every);
+    }
   }
-  const saved = el('p', { className: 'note', textContent: scoreText(score) });
-  const start = button(`Take the quiz (${data.questions.length} questions)`, 'primary', () => start.replaceWith(quiz(data.questions, (n, total, learned) => { saved.textContent = scoreText(actions.score(n, total, learned)); })));
+  if (bank.tests?.length) out.push(el('h4', { textContent: "The book's practice tests" }),
+    ...bank.tests.flatMap(t => scored(t.key, `${t.name} (${count(t.questions.length, 'question')})`, () => t.questions)));
+  return out;
+}
+
+/** actions: {create(), replace(), score(key, first, total, learned)}; create and replace are omitted when not possible. */
+export function lesson(data, scores, bank, actions) {
+  const questions = quizzes(data, scores, bank, actions.score);
+  if (!data) {
+    // A chapter that is itself the practice tests needs no lesson
+    if (bank?.tests?.length) return questions;
+    if (!actions.create) return [el('p', { className: 'note', textContent: 'No lesson for this module yet. Reconnect to create one.' }), ...questions];
+    return [el('p', { className: 'note', textContent: 'Cloudflare AI writes a short lesson and situation questions from this chapter, then checks each answer against it. Everyone shares it.' }), button('Create lesson', 'primary', actions.create), ...questions];
+  }
   const checked = data.questions.every(q => q.quote);
   const untested = checked ? data.points.filter((_, i) => !data.questions.some(q => q.point === i)) : [];
   return [
     ...data.summary.split(/\n+/).map(textContent => el('p', { textContent })),
     el('h4', { textContent: 'Key points' }), el('ul', {}, ...data.points.map(textContent => el('li', { textContent }))),
-    ...(untested.length ? [el('p', { className: 'note', textContent: `Study these yourself, as no question passed the checks for them: ${untested.join('; ')}` })] : []),
-    el('p', { className: 'note', textContent: checked ? 'Written by AI. Each answer was checked a second time and shows its sentence from the chapter.' : 'Written by AI before answers were checked against the chapter. Write a new lesson for a checked, harder quiz.' }),
-    saved, start, ...(actions.replace ? [button('Write a new lesson', 'link', actions.replace)] : []),
+    ...(untested.length ? [el('p', { className: 'note', textContent: `Study these yourself, as no AI question passed the checks for them: ${untested.join('; ')}` })] : []),
+    el('p', { className: 'note', textContent: checked ? 'Lesson and AI questions written by AI. Each AI answer was checked a second time against the chapter.' : 'Written by AI before answers were checked against the chapter. Write a new lesson for checked, harder AI questions.' }),
+    ...questions, ...(actions.replace ? [button('Write a new lesson', 'link', actions.replace)] : []),
   ];
 }

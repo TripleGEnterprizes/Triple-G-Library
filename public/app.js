@@ -1,5 +1,6 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText, spans } from './chapters.js';
+import { courseQuestions } from './questions.js';
 import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
 import { makeAudio, previewVoice, VOICES } from './audio.js';
@@ -373,6 +374,7 @@ async function read(id) {
   const local = waitingFor('progress'), saved = current.progress;
   if (local && (!saved || local.at > saved.updated_at)) current.progress = { chapter_idx: local.chapter, position: local.position, updated_at: local.at };
   resetAsk();
+  if (banks.get(bankKey(current))?.failed) banks.delete(bankKey(current)); // try the book's questions again
   const p = local && (!saved || local.at > saved.updated_at) ? local : saved && { chapter: saved.chapter_idx, position: saved.position };
   const heard = waitingFor('listening'), kept = current.listening;
   heardElsewhere = heard && (!kept || heard.at > kept.updated_at) ? heard : kept && { chapter: kept.chapter_idx, position: kept.position, at: kept.updated_at };
@@ -419,10 +421,27 @@ function saveScore(key, score, total, learned) {
   change(`books/${current.id}/scores/${key}`, 'PUT', { ...entry, at: Date.now() }); keepState(); later();
   return entry;
 }
+// Questions taken from the book's own text, worked out on this device once per book
+const banks = new Map();
+const bankKey = book => `${book.id}:${book.revision || 0}`;
+function bankFor(book) {
+  const key = bankKey(book);
+  if (banks.has(key)) return banks.get(key);
+  const entry = { found: null };
+  banks.set(key, entry);
+  bookTexts(book, () => {}).then(texts => {
+    entry.found = courseQuestions(texts.map(t => ({ ...t, title: book.chapters.find(c => c.idx === t.idx).title })));
+  }).catch(() => { entry.failed = true; entry.found = { modules: {}, tests: [] }; }).finally(() => {
+    if (current && bankKey(current) === key) { if (!quizOpen('#lessonbody')) drawLesson(); if (!quizOpen('#testarea')) drawTest(); }
+  });
+  return entry;
+}
+// A quiz being taken must not be redrawn from under the reader
+const quizOpen = area => !!$(area).querySelector('form.quiz');
 function drawLesson() {
   // Cover and copyright pages have nothing to teach
   $('#lesson').hidden = current.kind !== 'course' || current.chapters[chapterIdx].title === 'Front matter';
-  if ($('#lesson').hidden) return;
+  if ($('#lesson').hidden) return $('#lessonbody').replaceChildren();
   const i = chapterIdx, book = current, key = `${book.id}/${i}`, online = !!clerk;
   const create = async replace => {
     if (writing.has(key)) return;
@@ -437,24 +456,29 @@ function drawLesson() {
       if (current === book && chapterIdx === i) { const failed = $('#lessonmsg').textContent; drawLesson(); $('#lessonmsg').textContent = failed; drawTest(); }
     }
   };
+  const entry = bankFor(book), found = entry.found;
+  const bank = found && { key: String(i), failed: entry.failed, ...found.modules[i], tests: found.tests.map((t, n) => ({ ...t, key: `p${n + 1}` })).filter(t => t.idx === i) };
   $('#lessonmsg').textContent = '';
-  $('#lessonbody').replaceChildren(...writing.has(key) ? [el('p', { className: 'note', textContent: 'Writing the lesson. This can take a minute.' })]
-    : course.lesson(book.lessons[i], book.scores[i], {
+  $('#lessonbody').replaceChildren(...writing.has(key) ? [el('p', { className: 'note', textContent: 'Writing the lesson. This can take a minute or two.' })]
+    : course.lesson(book.lessons[i], book.scores, bank, {
       create: online && (() => create(false)),
-      replace: online && book.canDelete && (() => { if (confirm('Write a new lesson? It replaces the current one for everyone, and its quiz scores start over.')) create(true); }),
-      score: (n, total, learned) => saveScore(String(i), n, total, learned),
+      replace: online && book.canDelete && (() => { if (confirm('Write a new lesson? It replaces the current one for everyone, and this module\'s quiz score starts over.')) create(true); }),
+      score: saveScore,
     }));
 }
 function drawTest() {
   if (current.kind !== 'course') return;
-  const taught = current.chapters.filter(c => c.title !== 'Front matter' && current.lessons[c.idx]).map(c => current.lessons[c.idx]);
-  const ready = taught.length >= 2;
+  const found = bankFor(current).found, book = current;
+  const modules = teachable(book.chapters).map(c => ({ ai: book.lessons[c.idx]?.questions, ...found?.modules[c.idx] }))
+    .filter(m => m.ai?.length || m.book?.length || m.fill?.length);
+  const ready = modules.length >= 2;
   $('#testarea').replaceChildren();
   $('#testbtn').hidden = !ready;
-  $('#testnote').textContent = ready ? course.scoreText(current.scores.final) || `Questions from all ${taught.length} lessons. Keep going until you have learned every one.` : 'The course test opens when two modules have lessons.';
+  $('#testnote').textContent = ready ? course.scoreText(book.scores.final) || `Questions from ${modules.length} modules. Keep going until you have learned every one.` : 'The course test opens when two modules have questions.';
   $('#testbtn').onclick = () => {
     $('#testbtn').hidden = true;
-    $('#testarea').replaceChildren(course.quiz(course.testQuestions(taught.map(l => l.questions)), (n, total, learned) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total, learned)); }));
+    const pick = () => course.testQuestions(modules.map(m => course.mixed(m, 12)));
+    $('#testarea').replaceChildren(course.quiz(pick(), (n, total, learned) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total, learned)); }, pick));
   };
 }
 

@@ -58,3 +58,14 @@ test('retries move the answer and the course test draws on every module', () => 
   assert.match(scoreText({ score: 5, total: 8, best: 63 }), /^Not learned yet/);
   assert.equal(typeof quiz, 'function');
 });
+test('the second model stands in when the stronger one cannot be used', async () => {
+  const ai = { run: async (model, input) => {
+    if (model.includes('gpt-oss')) return { choices: [{ message: { content: 'Sorry, no.' } }] };
+    return input.messages[0].content.startsWith('You check') ? { response: { answers: [...input.messages[1].content.matchAll(/^([ABCD])\. right$/gm)].map(x => x[1]) } } : { response: data([good, good, good]) };
+  } };
+  assert.deepEqual((await writeLesson(ai, 'T', source)).models, ['@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
+  // The stronger model's own reply shape, with words around the JSON
+  const strong = { run: async (model, input) => ({ choices: [{ message: { content: input.messages[0].content.startsWith('You check')
+    ? JSON.stringify({ answers: [...input.messages[1].content.matchAll(/^([ABCD])\. right$/gm)].map(x => x[1]) }) : 'Here:\n```json\n' + JSON.stringify(data([good, good, good])) + '\n```' } }] }) };
+  assert.deepEqual((await writeLesson(strong, 'T', source)).models, ['@cf/openai/gpt-oss-120b']);
+});
