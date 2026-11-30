@@ -6,7 +6,7 @@ test('long chapters are sampled from start to end', () => {
   assert.ok(cut.length < 31000 && cut.startsWith('A') && cut.endsWith('Z'));
   assert.equal(excerpt('short'), 'short');
 });
-const source = 'A pilot must keep the aircraft within sight at all times. The ceiling is 400 feet above the ground.';
+const source = 'A pilot must keep the aircraft within sight at all times. The ceiling is 400 feet above the ground. That is right.';
 const good = { point: 1, question: 'Q', quote: 'The ceiling is 400 feet above the ground.', correct: 'right', wrong: ['aaaaa', 'bbbbb', 'ccccc'], why: 'w' };
 const data = questions => ({ summary: 'S', points: ['P'], questions });
 test('questions need four answers and a sentence that is really in the chapter', () => {
@@ -20,8 +20,9 @@ test('questions need four answers and a sentence that is really in the chapter',
 });
 test('a question whose right answer is far longer is dropped when enough remain', () => {
   const giveaway = { ...good, correct: 'a very long and detailed right answer that stands out' };
-  assert.equal(tidy(data([good, good, good, giveaway]), source).questions.length, 3);
-  assert.equal(tidy(data([good, good, giveaway]), source).questions.length, 3);
+  const wordy = source + ' ' + giveaway.correct + '.';
+  assert.equal(tidy(data([good, good, good, giveaway]), wordy).questions.length, 3);
+  assert.equal(tidy(data([good, good, giveaway]), wordy).questions.length, 3);
 });
 test('long chapters are split so every part is read', () => {
   const text = Array.from({ length: 2000 }, (_, i) => `Line ${i} of a long chapter about flying.`).join('\n');
@@ -31,8 +32,8 @@ test('long chapters are split so every part is read', () => {
   assert.equal(sections('x'.repeat(400000)).length, 4);
 });
 test('only questions the second reading agrees with are kept, and points keep their questions', async () => {
-  const line = n => `Rule number ${n} says the pilot checks item ${n} before flight.`;
-  const text = Array.from({ length: 900 }, (_, i) => line(i)).join('\n');
+  const line = n => `Rule number ${n} says the pilot checks item ${n} is right before flight.`;
+  const text = Array.from({ length: 800 }, (_, i) => line(i)).join('\n');
   const ai = { run: async (m, input) => {
     const [system, user] = input.messages.map(x => x.content);
     if (system.startsWith('You check an exam')) {
@@ -72,15 +73,15 @@ test('the second model stands in when the stronger one cannot be used', async ()
 test('reasons are cut from answers and questions with careless choices are dropped', () => {
   const reasoned = { ...good, correct: 'Postpone the flight, because rain does harm.', wrong: ['Fly at once, since it is dry', 'Fly higher up', 'Fly much lower'] };
   const careless = { ...good, wrong: ['Ignore the moisture', 'bbbbb', 'ccccc'] };
-  const out = tidy(data([reasoned, careless]), source, () => 0);
+  const out = tidy(data([reasoned, careless]), source + ' Postpone the flight.', () => 0);
   assert.equal(out.questions.length, 1);
   assert.deepEqual(out.questions[0].options.slice(0, 2), ['Postpone the flight', 'Fly at once']);
 });
 test('the checker removes unsupported answers, and easy ones when enough remain', async () => {
   const run = (count, flags) => writeLesson({ run: async (m, input) => (input.messages[0].content.startsWith('You check an exam')
     ? { response: { answers: [...input.messages[1].content.matchAll(/^([ABCD])\. right$/gm)].map(x => x[1]), ...flags } }
-    : { response: data(Array.from({ length: count }, (_, i) => ({ ...good, question: 'Q' + i }))) }) }, 'T', source);
+    : { response: data(Array.from({ length: count }, (_, i) => ({ ...good, question: 'Q' + 'abcdef'[i] }))) }) }, 'T', source);
   const names = async (...a) => (await run(...a)).questions.map(q => q.question);
-  assert.deepEqual(await names(6, { unsupported: [1], giveaway: [2, 3] }), ['Q3', 'Q4', 'Q5']);
-  assert.deepEqual(await names(5, { unsupported: [1], giveaway: [2, 3] }), ['Q1', 'Q2', 'Q3', 'Q4']);
+  assert.deepEqual(await names(6, { unsupported: [1], giveaway: [2, 3] }), ['Qd', 'Qe', 'Qf']);
+  assert.deepEqual(await names(5, { unsupported: [1], giveaway: [2, 3] }), ['Qb', 'Qc', 'Qd', 'Qe']);
 });

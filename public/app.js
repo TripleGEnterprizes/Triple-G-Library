@@ -1,6 +1,7 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText, spans } from './chapters.js';
 import { courseQuestions } from './questions.js';
+import { notInBook, closest, sort } from './review.js';
 import { chip } from './stall.js';
 import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
@@ -302,7 +303,7 @@ const listenKey = () => `listen:${user}:${current.id}:${current.revision ? `r${c
 // Changes carry the chapter version they were made against
 const change = (p, method, body = {}) => outbox.add(p, method, { ...body, rev: current.revision || 0 });
 const sameChapters = (body, book) => (body?.rev || 0) === (book.revision || 0);
-const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress, lessons: current.lessons, scores: current.scores, listening: current.listening }).catch(() => {});
+const keepState = () => current && offline.keepState(user, current.id, { notes: current.notes, done: current.done, progress: current.progress, lessons: current.lessons, scores: current.scores, reviews: current.reviews, listening: current.listening }).catch(() => {});
 // Where the chapter text starts, and how far it scrolls
 function textSpan() {
   const box = $('#text').getBoundingClientRect();
@@ -335,15 +336,16 @@ async function loadBook(id) {
   const copy = clerk && await offline.book(user, id).catch(() => null);
   if (offline.outdated(copy, book)) { await offline.remove(user, id); downloaded.delete(id); say('The chapters were rebuilt. Download the book again to read it offline.'); }
   const waiting = outbox.pending();
-  book.done ||= []; book.art ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {}; book.flows ||= {};
+  book.done ||= []; book.art ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {}; book.flows ||= {}; book.reviews ||= {};
   for (const [p, op] of Object.entries(waiting)) { // show changes that have not reached the server yet
     const [, bid, what, i] = p.split('/');
     if (bid !== id || !sameChapters(op.body, book)) continue;
     if (what === 'notes') book.notes[i] = op.body.body;
     if (what === 'scores') book.scores[i] = op.body;
+    if (what === 'reviews') book.reviews[i] = { ...book.reviews[i], status: op.body.status };
     if (what === 'done') book.done = book.done.filter(n => n !== Number(i)).concat(op.method === 'PUT' ? Number(i) : []);
   }
-  offline.keepState(user, id, { notes: book.notes, done: book.done, lessons: book.lessons, flows: book.flows, scores: book.scores }).catch(() => {});
+  offline.keepState(user, id, { notes: book.notes, done: book.done, lessons: book.lessons, flows: book.flows, scores: book.scores, reviews: book.reviews }).catch(() => {});
   return book;
 }
 async function loadChapter(i, position = 0, peek = false) {
@@ -431,14 +433,26 @@ function bankFor(book) {
   const entry = { found: null };
   banks.set(key, entry);
   bookTexts(book, () => {}).then(texts => {
+    entry.texts = Object.fromEntries(texts.map(t => [t.idx, t.text]));
     entry.found = courseQuestions(texts.map(t => ({ ...t, title: book.chapters.find(c => c.idx === t.idx).title })));
   }).catch(() => { entry.failed = true; entry.found = { modules: {}, tests: [] }; }).finally(() => {
     if (current && bankKey(current) === key) { if (!quizOpen('#lessonbody')) drawLesson(); if (!quizOpen('#testarea')) drawTest(); }
   });
   return entry;
 }
-// A quiz being taken must not be redrawn from under the reader
-const quizOpen = area => !!$(area).querySelector('form.quiz');
+// A quiz being taken, or a question being checked, must not be redrawn from under the reader
+const quizOpen = area => !!$(area).querySelector('form.quiz, .review');
+// A module's AI questions, each marked if it cannot be found in the chapter
+function aiQuestions(book, idx, entry) {
+  const text = entry.texts?.[idx];
+  return (book.lessons[idx]?.questions || []).map(q => ({ ...q, from: 'ai', problem: text ? notInBook(q, text) : '' }));
+}
+/** Takes a question out of scoring until it is checked. Works offline. */
+function report(book, q) {
+  const key = q.key;
+  book.reviews[key] = { ...book.reviews[key], status: 'flagged' };
+  change(`books/${book.id}/reviews/${key}`, 'PUT', { status: 'flagged' }); keepState(); later();
+}
 function drawLesson() {
   // Cover and copyright pages have nothing to teach
   $('#lesson').hidden = current.kind !== 'course' || current.chapters[chapterIdx].title === 'Front matter';
@@ -458,28 +472,42 @@ function drawLesson() {
     }
   };
   const entry = bankFor(book), found = entry.found;
-  const bank = found && { key: String(i), failed: entry.failed, ...found.modules[i], tests: found.tests.map((t, n) => ({ ...t, key: `p${n + 1}` })).filter(t => t.idx === i) };
+  const bank = found && { key: String(i), failed: entry.failed, ...found.modules[i], ai: aiQuestions(book, i, entry), reviews: book.reviews,
+    passage: q => closest(q, entry.texts?.[i] || ''), tests: found.tests.map((t, n) => ({ ...t, key: `p${n + 1}` })).filter(t => t.idx === i) };
   $('#lessonmsg').textContent = '';
   $('#lessonbody').replaceChildren(...writing.has(key) ? [el('p', { className: 'note', textContent: 'Writing the lesson. This can take a minute or two.' })]
     : course.lesson(book.lessons[i], book.scores, bank, {
       create: online && (() => create(false)),
       replace: online && book.canDelete && (() => { if (confirm('Write a new lesson? It replaces the current one for everyone, and this module\'s quiz score starts over.')) create(true); }),
       score: saveScore,
+      report: q => report(book, q),
+      decide: online && book.canDelete ? async (item, status, q) => {
+        const { question, options, answer, why, quote, test, from } = q || {};
+        const saved = status === 'approved' ? { question, options, answer, why, quote, test, from } : undefined;
+        await api(`books/${book.id}/reviews/${item.key}`, { method: 'PUT', body: { status, chapter: i, question: saved } });
+        book.reviews[item.key] = { status, question: saved || book.reviews[item.key]?.question }; keepState();
+      } : null,
+      redraw: () => { drawLesson(); drawTest(); },
     }));
 }
 function drawTest() {
   if (current.kind !== 'course') return;
   const found = bankFor(current).found, book = current;
-  const modules = teachable(book.chapters).map(c => ({ ai: book.lessons[c.idx]?.questions, ...found?.modules[c.idx] }))
-    .filter(m => m.ai?.length || m.book?.length || m.fill?.length);
+  const entry = bankFor(book);
+  // Only checked questions are in the course test
+  const modules = teachable(book.chapters).map(c => {
+    const own = found?.modules[c.idx];
+    const { approved } = sort([...aiQuestions(book, c.idx, entry), ...own?.book || [], ...own?.fill || []], book.reviews);
+    return Object.fromEntries(['ai', 'book', 'fill'].map(k => [k, approved.filter(q => q.from === k)]));
+  }).filter(m => m.ai.length || m.book.length || m.fill.length);
   const ready = modules.length >= 2;
   $('#testarea').replaceChildren();
   $('#testbtn').hidden = !ready;
-  $('#testnote').textContent = ready ? course.scoreText(book.scores.final) || `Questions from ${modules.length} modules. Keep going until you have learned every one.` : 'The course test opens when two modules have questions.';
+  $('#testnote').textContent = ready ? course.scoreText(book.scores.final) || `Checked questions from ${modules.length} modules. Keep going until you have learned every one.` : 'The course test opens when two modules have checked questions.';
   $('#testbtn').onclick = () => {
     $('#testbtn').hidden = true;
     const pick = () => course.testQuestions(modules.map(m => course.mixed(m, 12)));
-    $('#testarea').replaceChildren(course.quiz(pick(), (n, total, learned) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total, learned)); }, pick));
+    $('#testarea').replaceChildren(course.quiz(pick(), (n, total, learned) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total, learned)); }, pick, q => report(book, q)));
   };
 }
 

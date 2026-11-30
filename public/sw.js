@@ -1,6 +1,6 @@
 // Lets the app open without a connection. Pages and code: newest first. Versioned libraries: saved copy first.
 const CACHE = 'library-v1';
-const SHELL = ['/', 'theme.css', 'style.css', 'app.js', 'pdf.js', 'chapters.js', 'contents.js', 'layout.js', 'ocr.js', 'audio.js', 'speech.js', 'store.js', 'offline.js', 'outbox.js', 'course.js', 'questions.js', 'percent.js', 'search.js', 'timing.js', 'pages.js', 'follow.js', 'stall.js', 'tts-worker.js', 'voice-files.js', 'manifest.webmanifest', 'icon-192.png'];
+const SHELL = ['/', 'theme.css', 'style.css', 'app.js', 'pdf.js', 'chapters.js', 'contents.js', 'layout.js', 'ocr.js', 'audio.js', 'speech.js', 'store.js', 'offline.js', 'outbox.js', 'course.js', 'questions.js', 'review.js', 'quote.js', 'percent.js', 'search.js', 'timing.js', 'pages.js', 'follow.js', 'stall.js', 'tts-worker.js', 'voice-files.js', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(keys => Promise.all(keys.filter(k => k.startsWith('library-') && k !== CACHE).map(k => caches.delete(k))))

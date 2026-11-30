@@ -118,3 +118,12 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 .step > p::before { content: counter(step) ". "; }
 .step summary { font-size: .85rem; color: var(--muted); }
 .step blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--accent); white-space: pre-line; }
+.review { border-top: 1px solid var(--line); padding-top: 8px; }
+.review li { margin-bottom: 6px; }
+.review li.right { color: var(--accent); font-weight: 700; }
+.review .wrong { color: var(--bad); }
+.review blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--accent); }
+.review label { display: block; margin-bottom: 8px; }
+.review textarea { width: 100%; }
+.review label.tick { display: flex; }
+.review label.tick input[type=radio] { display: inline-block; width: 18px; margin: 3px 0 0; }

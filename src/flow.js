@@ -1,6 +1,6 @@
 // Finds a step-by-step process in a chapter. Every step must point to words that really are in the chapter.
 import { MODEL, excerpt } from './lessons.js';
-import { locate, plain } from './quote.js';
+import { locate, plain } from '../public/quote.js';
 export { locate };
 
 const text = { type: 'string' };

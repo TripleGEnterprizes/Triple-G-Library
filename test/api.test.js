@@ -9,7 +9,7 @@ test('upload, share, progress and delete', async () => {
     const asked = input.messages[1].content;
     // The checking pass: answer each question with the letter beside "yes"
     if (input.messages[0].content.startsWith('You check an exam')) return { response: { answers: [...asked.matchAll(/^([ABCD])\. yes$/gm)].map(m => m[1]) } };
-    return { response: { summary: 'S', points: ['P'], questions: [1, 2, 3].map(i => ({ point: 1, question: 'Q' + i, quote: 'Words to learn. Words to learn.', correct: 'yes', wrong: ['a', 'b', 'c'], why: 'w' })) } };
+    return { response: { summary: 'S', points: ['P'], questions: [1, 2, 3].map(i => ({ point: 1, question: 'Q' + 'abc'[i - 1], quote: 'Words to learn. Words to learn.', correct: 'yes', wrong: ['a', 'b', 'c'], why: 'w' })) } };
   } };
   try {
     // The Node proxy cannot pass a request stream to local R2; real Workers can.
@@ -64,7 +64,7 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u2', 'POST', `books/${id}/lessons/0`)).status, 400); // not a course
     await env.DB.prepare("UPDATE books SET kind = 'course'").run();
     assert.equal((await call('u2', 'POST', `books/${id}/lessons/0`)).status, 400); // too short
-    await env.FILES.put(`books/${id}/ch0.txt`, 'Words to learn. '.repeat(40));
+    await env.FILES.put(`books/${id}/ch0.txt`, 'Words to learn. Say yes. ' + 'Words to learn. '.repeat(40));
     const made = await call('u2', 'POST', `books/${id}/lessons/0`);
     assert.equal(made.status, 201);
     assert.equal(made.lesson.questions[0].options[made.lesson.questions[0].answer], 'yes');
@@ -80,6 +80,20 @@ test('upload, share, progress and delete', async () => {
     const scored = await call('u2', 'GET', `books/${id}`);
     assert.deepEqual(scored.scores[0], { score: 1, total: 3, best: 100 });
     assert.deepEqual((await call('u1', 'GET', `books/${id}`)).scores, {});
+    // Anyone may report a question; only the uploader or an admin decides, and AI questions must be in the book
+    const checked = { from: 'ai', question: 'Which words?', options: ['yes', 'no'], answer: 0, quote: 'Words to learn. Words to learn.' };
+    const decide = (u, status, question, key = '0123456789abcdef') => call(u, 'PUT', `books/${id}/reviews/${key}`, { status, question, chapter: 0 });
+    assert.equal((await decide('u2', 'approved', checked)).status, 403);
+    assert.equal((await decide('u2', 'flagged')).status, 200);
+    assert.equal((await decide('u1', 'approved', { ...checked, question: 'Fly at 800 feet?' })).status, 400);
+    assert.equal((await decide('u1', 'approved', { ...checked, options: ['yes'] })).status, 400);
+    assert.equal((await decide('u1', 'approved', checked)).status, 200);
+    assert.deepEqual((await call('u2', 'GET', `books/${id}`)).reviews['0123456789abcdef'], { status: 'approved', question: { ...checked, why: '' } });
+    await decide('u2', 'flagged');
+    assert.equal((await call('u2', 'GET', `books/${id}`)).reviews['0123456789abcdef'].status, 'flagged');
+    await decide('u1', 'removed'); await decide('u2', 'flagged');
+    assert.equal((await call('u2', 'GET', `books/${id}`)).reviews['0123456789abcdef'].status, 'removed');
+    assert.equal((await decide('u1', 'approved', checked, 'nothex')).status, 404);
     // A failed replacement keeps the old lesson and its scores; a good one starts the scores over
     const working = env.AI.run;
     env.AI.run = async () => { throw new Error('down'); };

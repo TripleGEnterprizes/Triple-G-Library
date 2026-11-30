@@ -5,6 +5,7 @@ import { drawScene } from './art.js';
 import { receive } from './upload.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
+import { notInBook, tidyQuestion } from '../public/review.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300, MAX_SCAN = 20_000_000;
 // Large enough for notes joined together when chapters are rebuilt
@@ -82,7 +83,7 @@ export async function handle(req, env, user) {
   const uploading = book.owner_id === user && book.status === 'uploading';
 
   if (!sub && m === 'GET') {
-    const [ch, pr, notes, done, lessons, scores, heard, art, flows] = await db.batch([
+    const [ch, pr, notes, done, lessons, scores, heard, art, flows, reviews] = await db.batch([
       db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
@@ -92,12 +93,14 @@ export async function handle(req, env, user) {
       db.prepare('SELECT chapter_idx, position, updated_at FROM listening WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx FROM art WHERE book_id = ?').bind(id),
       db.prepare('SELECT chapter_idx, data FROM flows WHERE book_id = ?').bind(id),
+      db.prepare('SELECT qkey, status, data FROM reviews WHERE book_id = ?').bind(id),
     ]);
     return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, art: art.results.map(a => a.chapter_idx), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
       notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
       lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
       flows: Object.fromEntries(flows.results.map(f => [f.chapter_idx, JSON.parse(f.data)])),
-      scores: Object.fromEntries(scores.results.map(({ quiz, ...s }) => [quiz, s])) });
+      scores: Object.fromEntries(scores.results.map(({ quiz, ...s }) => [quiz, s])),
+      reviews: Object.fromEntries(reviews.results.map(r => [r.qkey, { status: r.status, ...r.data && { question: JSON.parse(r.data) } }])) });
   }
   const manager = book.owner_id === user || isAdmin(env, user);
   // A change made on a device that has not seen the latest chapters
@@ -118,7 +121,7 @@ export async function handle(req, env, user) {
       if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art', 'flows'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art', 'flows', 'reviews'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
       .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
     return json({ ok: true });
   }
@@ -378,6 +381,32 @@ export async function handle(req, env, user) {
       if ((await saved()).file_key !== fileKey) await env.FILES.delete(fileKey); // someone else drew it first
       return json({ ok: true }, 201);
     }
+  }
+
+  // Shared decisions on quiz questions. Anyone may report one; only a manager may approve or remove.
+  if (sub === 'reviews' && /^[0-9a-f]{16}$/.test(n || '') && !part && m === 'PUT') {
+    const b = await req.json().catch(() => ({}));
+    if (!['approved', 'removed', 'flagged'].includes(b.status)) return json({ error: 'Bad decision' }, 400);
+    if (b.status !== 'flagged' && !manager) return json({ error: 'Only the uploader or an admin can approve or remove questions' }, 403);
+    let question = null;
+    if (b.status === 'approved') {
+      question = tidyQuestion(b.question);
+      if (!question) return json({ error: 'A question needs wording, different answers and one marked correct' }, 400);
+      // An AI question counts only if it can be found in its chapter
+      if (question.from === 'ai') {
+        const row = int(b.chapter) && await db.prepare('SELECT text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, b.chapter).first();
+        const text = row && await env.FILES.get(row.text_key);
+        const missing = text ? notInBook(question, await text.text()) : 'Its chapter is missing.';
+        if (missing) return json({ error: `This AI question cannot count yet. ${missing}` }, 400);
+      }
+    }
+    const old = await db.prepare('SELECT status FROM reviews WHERE book_id = ? AND qkey = ?').bind(id, n).first();
+    // A removed question stays removed when someone who saw it earlier reports it
+    if (b.status === 'flagged' && old?.status === 'removed') return json({ ok: true });
+    await db.prepare(`INSERT INTO reviews (book_id, qkey, status, data, updated_by, updated_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(book_id, qkey) DO UPDATE SET status = excluded.status, data = COALESCE(excluded.data, data), updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+      .bind(id, n, b.status, question && JSON.stringify(question), user, Date.now()).run();
+    return json({ ok: true });
   }
 
   // Private scores: one per module quiz, "p1" and up for the book's practice tests, and "final" for the course test

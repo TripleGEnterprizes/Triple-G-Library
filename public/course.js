@@ -1,4 +1,5 @@
 // Draws course lessons and quizzes. Quizzes are marked on the device, so they work offline.
+import { sort } from './review.js';
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const button = (textContent, className, onclick) => el('button', { type: 'button', className: 'btn ' + className, textContent, onclick });
 
@@ -37,9 +38,10 @@ export function testQuestions(lessons, random = Math.random) {
 }
 
 /** Missed questions come back until each has been answered correctly.
+ *  report(question), if given, takes a doubtful question out of scoring.
  *  onScore(firstTry, total, learned) is called after the first try and again once everything is learned.
  *  another(), if given, picks a new set to try afterwards. */
-export function quiz(questions, onScore, another) {
+export function quiz(questions, onScore, another, report) {
   const total = questions.length;
   let first;
   const round = asked => {
@@ -57,7 +59,11 @@ export function quiz(questions, onScore, another) {
         inputs.forEach(i => { i.disabled = true; });
         set.append(el('p', { className: right ? 'right' : 'wrong', textContent: `${right ? 'Correct.' : `Not quite. The answer is: ${q.options[q.answer]}.`} ${q.why || ''}` }),
           ...(origin(q) ? [el('p', { className: 'note', textContent: origin(q) })] : []),
-          ...(q.quote ? [el('blockquote', { textContent: q.quote })] : []));
+          ...(q.quote ? [el('blockquote', { textContent: q.quote })] : []),
+          ...(report ? [button('Report this question', 'link', e => {
+            e.target.disabled = true; e.target.textContent = 'Reported. It no longer counts until it is checked.';
+            report(q);
+          })] : []));
       });
       check.hidden = true;
       const initial = first === undefined;
@@ -65,7 +71,7 @@ export function quiz(questions, onScore, another) {
       if (!missed.length) {
         result.textContent = initial ? `All ${total} correct on the first try. Learned.` : `Learned. You have now answered all ${total} correctly.`;
         form.append(button(another ? 'Try another set' : 'Start again', 'big', () => {
-          const next = quiz(another ? another() : questions, onScore, another);
+          const next = quiz(another ? another() : questions, onScore, another, report);
           form.replaceWith(next); next.scrollIntoView({ block: 'start' });
         }));
         onScore(first, total, true);
@@ -84,47 +90,110 @@ export function quiz(questions, onScore, another) {
 }
 
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-/** The ways to be quizzed on one module. bank: {book, fill, tests}, or null while the book is being read. */
-function quizzes(data, scores, bank, save) {
+const KINDS = { book: "From the book's own questions", fill: 'Built from the chapter', ai: 'Written by AI' };
+
+/** One question at a time for the person who decides what counts.
+ *  items: questions with {key, problem?, passage?, reported?}. decide(item, status, question) saves it. */
+export function review(items, decide, done) {
+  const box = el('div', { className: 'review' });
+  let n = 0, approved = 0, removed = 0;
+  const next = () => { n++; show(); };
+  const show = () => {
+    const item = items[n];
+    if (!item) return box.replaceChildren(el('p', { className: 'result', role: 'status', textContent: `Checked. ${approved} approved, ${removed} removed.` }), button('Close', 'primary big', done));
+    const note = el('p', { className: 'note wrong', role: 'status' });
+    const act = async (status, question) => {
+      box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      try { await decide(item, status, question); }
+      catch (e) { note.textContent = e.message; box.querySelectorAll('button').forEach(b => { b.disabled = false; }); return; }
+      if (status === 'approved') approved++; else removed++;
+      next();
+    };
+    const passage = item.quote || item.passage;
+    box.replaceChildren(
+      el('p', { className: 'note', textContent: `Question ${n + 1} of ${items.length}. ${KINDS[item.from]}${item.test ? `, ${item.test}` : ''}.${item.reported ? ' Someone reported it.' : ''}` }),
+      el('p', {}, el('strong', { textContent: item.question })),
+      el('ul', {}, ...item.options.map((o, i) => el('li', { className: i === item.answer ? 'right' : '', textContent: i === item.answer ? `${o} (marked correct)` : o }))),
+      ...(item.why ? [el('p', { textContent: item.why })] : []),
+      el('p', { className: 'note', textContent: !passage ? 'No matching passage was found in the chapter.' : item.quote ? 'The chapter says:' : 'Closest passage in this chapter:' }),
+      ...(passage ? [el('blockquote', { textContent: passage })] : []),
+      ...(item.problem ? [el('p', { className: 'wrong', textContent: item.problem })] : []),
+      note,
+      el('div', { className: 'actions' }, button('Approve', 'primary', () => act('approved', item)), button('Fix', '', () => fix(item, act, note)),
+        button('Remove', 'danger', () => act('removed')), button('Skip', '', next)),
+      button('Stop checking', 'link', done));
+  };
+  const fix = (item, act, note) => {
+    const area = (label, value, rows) => { const t = el('textarea', { rows, value }); return { t, row: el('label', {}, label, t) }; };
+    const question = area('Question', item.question, 3), why = area('Why the answer is correct', item.why || '', 3);
+    const options = item.options.map((o, i) => {
+      const t = el('textarea', { rows: 2, value: o }), pick = el('input', { type: 'radio', name: 'fixanswer', checked: i === item.answer });
+      return { t, pick, row: el('div', {}, el('label', {}, `Answer ${i + 1}`, t), el('label', { className: 'tick' }, pick, el('span', { textContent: `Answer ${i + 1} is correct` }))) };
+    });
+    box.querySelector('.actions').replaceWith(el('div', {}, question.row, ...options.map(o => o.row), why.row,
+      el('div', { className: 'actions' }, button('Save and approve', 'primary', () => act('approved', { ...item, question: question.t.value, options: options.map(o => o.t.value),
+        answer: options.findIndex(o => o.pick.checked), why: why.t.value })), button('Cancel', '', show))));
+  };
+  show();
+  return box;
+}
+
+/** The ways to be quizzed on one module. bank: {book, fill, ai, reviews, tests, passage(q)}, or null while the book is being read.
+ *  Only approved questions are scored. actions: {score, report?, decide?, redraw?}. */
+function quizzes(scores, bank, actions) {
   if (!bank) return [el('p', { className: 'note', textContent: 'Reading the book for its questions…' })];
-  const pile = { ai: data?.questions || [], book: bank.book || [], fill: bank.fill || [] };
-  const total = pile.ai.length + pile.book.length + pile.fill.length, out = [];
+  const all = [...bank.ai || [], ...bank.book || [], ...bank.fill || []], out = [];
+  const { approved, waiting, flagged } = sort(all, bank.reviews);
+  // AI questions that cannot be found in the book are left for the checker, and are not practiced
+  const practice = waiting.filter(q => !q.problem);
   if (bank.failed) out.push(el('p', { className: 'note', textContent: "The book's own questions need a connection, or the book downloaded. Open it again to retry." }));
+  const piles = list => Object.fromEntries(['ai', 'book', 'fill'].map(k => [k, list.filter(q => q.from === k)]));
   const scored = (key, label, questions, another) => {
     const saved = el('p', { className: 'note', textContent: scoreText(scores[key]) });
-    const start = button(label, 'primary', () => start.replaceWith(quiz(questions(), (n, of, learned) => { saved.textContent = scoreText(save(key, n, of, learned)); }, another)));
+    const start = button(label, 'primary', () => start.replaceWith(quiz(questions(), (n, of, learned) => { saved.textContent = scoreText(actions.score(key, n, of, learned)); }, another, actions.report)));
     return [saved, start];
   };
-  if (total) {
-    const size = Math.min(20, total), kinds = [pile.book.length && `${pile.book.length} from the book's own questions`, pile.fill.length && count(pile.fill.length, 'fill-in'), pile.ai.length && `${pile.ai.length} written by AI`].filter(Boolean);
-    out.push(el('p', { className: 'note', textContent: `${count(total, 'question')} for this module: ${kinds.join(', ')}.` }),
-      ...scored(bank.key, `Take the quiz (${count(size, 'question')})`, () => mixed(pile), total > size ? () => mixed(pile) : null));
-    if (pile.book.length > size) {
-      const every = button(`Practice all ${pile.book.length} book questions (not scored)`, 'link', () => every.replaceWith(quiz(shuffled(pile.book).map(q => reordered(q)), () => {})));
-      out.push(every);
+  const unscored = (label, questions, another) => {
+    const start = button(label, '', () => start.replaceWith(quiz(questions(), () => {}, another, actions.report)));
+    return start;
+  };
+  if (all.length) {
+    out.push(el('p', { className: 'note', textContent: `${count(approved.length, 'question')} checked and counting toward your score. ${waiting.length} waiting to be checked${flagged.length ? `, ${flagged.length} reported` : ''}.` }));
+    const size = list => Math.min(20, list.length);
+    if (approved.length) out.push(...scored(bank.key, `Take the quiz (${count(size(approved), 'question')})`, () => mixed(piles(approved)), approved.length > 20 ? () => mixed(piles(approved)) : null));
+    else out.push(el('p', { className: 'note', textContent: 'Nothing is scored until questions are checked.' }));
+    if (practice.length) out.push(unscored(`Practice unchecked questions (${size(practice)}, not scored)`, () => mixed(piles(practice)), practice.length > 20 ? () => mixed(piles(practice)) : null));
+    const todo = [...flagged.map(q => ({ ...q, reported: true })), ...waiting];
+    if (actions.decide && todo.length) {
+      const open = button(`Check questions (${todo.length})`, 'link', () => open.replaceWith(review(todo.map(q => ({ ...q, passage: q.quote ? '' : bank.passage(q) })), actions.decide, actions.redraw)));
+      out.push(open);
     }
   }
-  if (bank.tests?.length) out.push(el('h4', { textContent: "The book's practice tests" }),
-    ...bank.tests.flatMap(t => scored(t.key, `${t.name} (${count(t.questions.length, 'question')})`, () => t.questions)));
+  if (bank.tests?.length) out.push(el('h4', { textContent: "The book's practice tests" }), ...bank.tests.flatMap(t => {
+    const s = sort(t.questions, bank.reviews), open = s.waiting.length + s.flagged.length, kept = s.approved.length + open;
+    if (!kept) return [];
+    return open ? [unscored(`${t.name} (${count(kept, 'question')}, not scored: ${s.approved.length} checked)`, () => [...s.approved, ...s.waiting])]
+      : scored(t.key, `${t.name} (${count(kept, 'question')})`, () => s.approved);
+  }));
   return out;
 }
 
-/** actions: {create(), replace(), score(key, first, total, learned)}; create and replace are omitted when not possible. */
+/** actions: {create(), replace(), score(key, first, total, learned), report(q), decide(item, status, question), redraw()};
+ *  all but score are omitted when not possible. */
 export function lesson(data, scores, bank, actions) {
-  const questions = quizzes(data, scores, bank, actions.score);
+  const questions = quizzes(scores, bank, actions);
   if (!data) {
     // A chapter that is itself the practice tests needs no lesson
     if (bank?.tests?.length) return questions;
     if (!actions.create) return [el('p', { className: 'note', textContent: 'No lesson for this module yet. Reconnect to create one.' }), ...questions];
     return [el('p', { className: 'note', textContent: 'Cloudflare AI writes a short lesson and situation questions from this chapter, then checks each answer against it. Everyone shares it.' }), button('Create lesson', 'primary', actions.create), ...questions];
   }
-  const checked = data.questions.every(q => q.quote);
-  const untested = checked ? data.points.filter((_, i) => !data.questions.some(q => q.point === i)) : [];
+  const untested = data.questions.every(q => q.quote) ? data.points.filter((_, i) => !data.questions.some(q => q.point === i)) : [];
   return [
     ...data.summary.split(/\n+/).map(textContent => el('p', { textContent })),
     el('h4', { textContent: 'Key points' }), el('ul', {}, ...data.points.map(textContent => el('li', { textContent }))),
     ...(untested.length ? [el('p', { className: 'note', textContent: `Study these yourself, as no AI question passed the checks for them: ${untested.join('; ')}` })] : []),
-    el('p', { className: 'note', textContent: checked ? 'Lesson and AI questions written by AI. Each AI answer was checked a second time against the chapter.' : 'Written by AI before answers were checked against the chapter. Write a new lesson for checked, harder AI questions.' }),
+    el('p', { className: 'note', textContent: 'Lesson and AI questions written by AI. An AI question counts only if it is found in the chapter and a person approves it.' }),
     ...questions, ...(actions.replace ? [button('Write a new lesson', 'link', actions.replace)] : []),
   ];
 }
