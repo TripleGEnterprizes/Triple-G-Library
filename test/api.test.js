@@ -8,7 +8,7 @@ test('upload, share, progress and delete', async () => {
   try {
     // The Node proxy cannot pass a request stream to local R2; real Workers can.
     const r2 = env.FILES;
-    env.FILES = { head: k => r2.head(k), list: o => r2.list(o), delete: k => r2.delete(k), get: k => r2.get(k),
+    env.FILES = { createMultipartUpload: (k, o) => r2.createMultipartUpload(k, o), resumeMultipartUpload: (k, u) => r2.resumeMultipartUpload(k, u), head: k => r2.head(k), list: o => r2.list(o), delete: k => r2.delete(k), get: k => r2.get(k),
       put: async (k, v, o) => r2.put(k, v instanceof ReadableStream ? await new Response(v).arrayBuffer() : v, o) };
     for (const s of fs.readdirSync('migrations').sort().flatMap(f => fs.readFileSync('migrations/' + f, 'utf8').split('\n')).filter(l => /^(CREATE|ALTER)/.test(l))) await env.DB.prepare(s.replace(/;$/, '')).run();
     const call = async (user, method, path, body, headers) => {
@@ -140,6 +140,25 @@ test('upload, share, progress and delete', async () => {
     assert.equal((await call('u2', 'PUT', `books/${id}/progress`, { chapter: 0, position: 0.1, at: Date.now() })).status, 400);
     await call('u2', 'PUT', `books/${id}/notes/1`, { body: 'typed offline', at: Date.now() });
     assert.equal((await call('u2', 'GET', `books/${id}`)).notes[1], 'keep me\n\ntyped offline');
+    // A large file arrives in pieces and only counts once the last request finishes it
+    const send = (user, method, query, body, headers) => call(user, method, `books/${id}/chapters/1/audio${query}`, body, headers);
+    assert.equal((await send('u3', 'POST', '')).status, 409);
+    const begun = await send('u1', 'POST', '');
+    const target = `?upload=${encodeURIComponent(begun.upload)}&file=${begun.file}`, piece = 'a'.repeat(5 * 1024 * 1024);
+    const parts = [];
+    for (const [i, body] of [piece, 'end'].entries()) {
+      const r = await send('u1', 'PUT', `${target}&part=${i + 1}`, body, { ...audio, 'content-length': String(body.length) });
+      assert.equal(r.status, 200); parts.push({ partNumber: r.partNumber, etag: r.etag });
+    }
+    assert.equal((await send('u1', 'PUT', `${target}&part=20`, 'x', audio)).status, 413);
+    assert.equal((await send('u1', 'PUT', `?upload=${encodeURIComponent(begun.upload)}&file=../x&part=1`, 'x', audio)).status, 400);
+    assert.equal((await send('u3', 'POST', target, { parts })).status, 409);
+    assert.equal((await send('u1', 'POST', target, { parts })).status, 200);
+    const whole = await handle(new Request(`http://x/api/books/${id}/chapters/1/audio`), env, 'u3');
+    assert.equal((await whole.text()).length, piece.length + 3);
+    assert.equal((await env.FILES.list({ prefix: `books/${id}/audio/` })).objects.length, 1); // the old file is gone
+    assert.equal((await call('u1', 'DELETE', `books/${id}/chapters/1/audio`)).status, 200);
+    assert.equal((await call('u2', 'PUT', `books/${id}/chapters/1/audio`, 'ID3', audio)).status, 200);
     assert.equal((await call('u2', 'DELETE', `books/${id}`)).status, 403);
     assert.equal((await call('u1', 'DELETE', `books/${id}`)).status, 200);
     assert.equal((await env.FILES.list()).objects.length, 0);

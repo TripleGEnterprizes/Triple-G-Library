@@ -2,6 +2,7 @@ import { writeLesson, DAILY_UNITS, LESSON_COST, FLOW_COST, QUESTION_COST } from 
 import { drawFlow } from './flow.js';
 import { answer } from './ask.js';
 import { drawScene } from './art.js';
+import { receive } from './upload.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -159,12 +160,10 @@ export async function handle(req, env, user) {
       return json({ ok: true });
     }
   }
-  if (sub === 'pdf' && m === 'PUT') {
+  if (sub === 'pdf' && n === undefined && (m === 'PUT' || m === 'POST')) {
     if (!uploading) return json({ error: 'Not allowed' }, 403);
-    const size = Number(req.headers.get('content-length'));
-    if (!size || size > MAX_PDF) return json({ error: 'PDF must be under 95 MB' }, 413);
-    await env.FILES.put(`books/${id}/original.pdf`, req.body, { httpMetadata: { contentType: 'application/pdf' } });
-    return json({ ok: true });
+    const got = await receive(req, env.FILES, () => `books/${id}/original.pdf`, 'application/pdf', MAX_PDF, 'PDF must be under 95 MB');
+    return got.reply || json({ ok: true });
   }
 
   if (sub === 'chapters' && n !== undefined) {
@@ -181,13 +180,14 @@ export async function handle(req, env, user) {
         if (!o) return json({ error: 'No audio yet' }, 404);
         return new Response(o.body, { headers: { 'content-type': 'audio/mpeg', 'cache-control': 'private, no-store' } });
       }
-      if (m === 'PUT') {
+      if (m === 'PUT' || m === 'POST') {
         if (book.status !== 'ready') return json({ error: 'Not allowed' }, 403);
         if (row.audio_key && !manager) return json({ error: 'This chapter already has audio' }, 409);
-        const size = Number(req.headers.get('content-length'));
-        if (req.headers.get('content-type') !== 'audio/mpeg' || !size || size > MAX_AUDIO) return json({ error: 'Audio must be an MP3 under 95 MB' }, 413);
-        const mp3 = `books/${id}/audio/${crypto.randomUUID()}.mp3`;
-        await env.FILES.put(mp3, req.body, { httpMetadata: { contentType: 'audio/mpeg' } });
+        const bad = 'Audio must be an MP3 under 95 MB';
+        if (m === 'PUT' && req.headers.get('content-type') !== 'audio/mpeg') return json({ error: bad }, 413);
+        const got = await receive(req, env.FILES, file => `books/${id}/audio/${file}.mp3`, 'audio/mpeg', MAX_AUDIO, bad);
+        if (got.reply) return got.reply;
+        const mp3 = got.key;
         await db.prepare("UPDATE chapters SET audio_key = ?, audio_status = 'ready' WHERE book_id = ? AND idx = ?").bind(mp3, id, idx).run();
         if (row.audio_key) await env.FILES.delete(row.audio_key);
         return json({ ok: true });

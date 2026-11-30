@@ -39,6 +39,18 @@ async function api(path, { method = 'GET', body, raw, type, blob } = {}) {
   if (!r.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: r.status });
   return data;
 }
+// Large files go up in pieces: one long request can outlast the sign-in token and be refused at the end
+const PIECE = 5 * 1024 * 1024;
+async function upload(path, file, type, progress) {
+  if (file.size <= PIECE) return api(path, { method: 'PUT', raw: file, type });
+  const started = await api(path, { method: 'POST' });
+  const target = `${path}?upload=${encodeURIComponent(started.upload)}&file=${started.file}`, parts = [];
+  for (let at = 0; at < file.size; at += PIECE) {
+    parts.push(await api(`${target}&part=${parts.length + 1}`, { method: 'PUT', raw: file.slice(at, at + PIECE), type }));
+    progress?.(Math.min(1, (at + PIECE) / file.size));
+  }
+  return api(target, { method: 'POST', body: { parts } });
+}
 const run = fn => (...a) => Promise.resolve(fn(...a)).catch(e => say(e.message));
 const sync = () => outbox.flush((path, op) => api(path, { method: op.method, body: op.body }));
 // Try the server first; use the downloaded copy when there is no connection
@@ -259,7 +271,8 @@ $('#review').onsubmit = async ev => {
     if (rebuilding) return await replaceChapters(list);
     say('Uploading the PDF…');
     const { id } = await api('books', { method: 'POST', body: { title: $('#title').value, author: $('#author').value, kind: $('#type').value, fileHash: imported.hash } });
-    await api(`books/${id}/pdf`, { method: 'PUT', raw: imported.file });
+    await upload(`books/${id}/pdf`, imported.file, 'application/pdf', share => { $('#bar').value = share; say(`Uploading the PDF… ${Math.round(share * 100)}%`); });
+    $('#bar').value = 0;
     for (const [i, c] of list.entries()) {
       say(`Saving chapter ${i + 1} of ${list.length}…`);
       await api(`books/${id}/chapters/${i}`, { method: 'PUT', body: { title: c.title, text: c.text, side: c.side, startPage: c.start + 1, endPage: c.end + 1 } });
@@ -940,7 +953,7 @@ async function create(bookId, title, list, voice = $('#voice').value) {
         if (result.blob.size > 95 * 1024 * 1024) throw new Error(`"${c.title}" is too long to save as one audio file. Split it into smaller chapters.`);
         status(`${label}. Saving…`); moved = Date.now(); left = null;
         if ((await api('books/' + bookId)).revision !== revision) throw rebuilt();
-        try { await api(`books/${bookId}/chapters/${c.idx}/audio`, { method: 'PUT', raw: result.blob, type: 'audio/mpeg' }); }
+        try { await upload(`books/${bookId}/chapters/${c.idx}/audio`, result.blob, 'audio/mpeg', () => { moved = Date.now(); }); }
         catch (e) { if (e.status !== 409) throw e; } // someone else saved it first
         await result.forget();
       }
