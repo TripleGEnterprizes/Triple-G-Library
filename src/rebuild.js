@@ -39,7 +39,9 @@ export function match(old, next) {
   }
   const to = new Map(old.map(o => {
     if (same.has(o.idx)) return [o.idx, same.get(o.idx)];
-    const byPage = next.findIndex(n => n.startPage <= o.start_page && o.start_page <= n.endPage);
+    // Two chapters can share a page, so one that starts there comes first
+    const starts = next.findIndex(n => n.startPage === o.start_page);
+    const byPage = starts >= 0 ? starts : next.findIndex(n => n.startPage <= o.start_page && o.start_page <= n.endPage);
     return [o.idx, byPage >= 0 ? byPage : Math.min(o.idx, next.length - 1)];
   }));
   return { same, to };

@@ -1,5 +1,5 @@
 // Pure functions: read a Contents page and find where each section starts.
-const flat = s => s.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+export const flat = s => s.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
 const isContentsPage = l => [...l.slice(0, 4), ...l.slice(-3)].some(x => /^\W*(?:\w{1,6}\W+)?(?:table of )?contents(?:\W+\w{1,6})?\W*$/i.test(x.trim()));
 const PAGED = /^(.{1,90}?)[\s.,·…_-]*\bpage\s*(\d\S{0,6}|[ivxl]{1,7}|[sSB]{1,2}|[^\w\s]\S{0,3})$/i;
 const NUMBERED = /^(.{2,90}?)(?:\s*[.·…_]{2,}\s*|\s+)(\d{1,4}|[ivxl]{1,7})$/;
@@ -88,15 +88,33 @@ export function locateSections(pages, { entries, end }) {
     const key = flat(e.key || e.label);
     return pages[i].slice(0, 5).some(l => flat(l) === key) || (key.length >= 12 && heads[i].includes(key));
   };
+  // "CHAPTER 5" on its own line with the title right under it, even halfway down a page
+  const strong = (e, from) => {
+    const title = flat(e.sub).slice(0, 40);
+    for (let i = from; i < pages.length; i++) {
+      const j = pages[i].findIndex((l, j) => flat(l) === e.banner && (title ? flat(pages[i].slice(j + 1, j + 7).join(' ')).includes(title) : j < 6));
+      if (j >= 0) return i;
+    }
+    return null;
+  };
   const found = [];
   let from = end + 1;
-  for (const e of entries) {
-    let at = null;
-    for (let i = from; i < pages.length; i++) if (match(e, i)) { at = i; break; }
-    // A match far beyond the next entries is probably a back-of-book mention
-    const offs = found.filter(f => f.at != null && f.e.page != null).map(f => f.at - f.e.page);
-    if (at != null && e.page != null && offs.length >= 3 && Math.abs(at - e.page - median(offs)) > 30) at = null;
-    found.push({ e, at });
+  for (const [k, e] of entries.entries()) {
+    let at = null, headed = false;
+    if (e.banner) {
+      at = strong(e, from);
+      // If the next chapter's heading comes first, this one is a repeat further back, such as in the notes
+      const after = entries.slice(k + 1).find(n => n.banner), then = at != null && after ? strong(after, from) : null;
+      if (then != null && then < at) at = null;
+      headed = at != null;
+    }
+    if (at == null) {
+      for (let i = from; i < pages.length; i++) if (match(e, i)) { at = i; break; }
+      // A match far beyond the next entries is probably a back-of-book mention
+      const offs = found.filter(f => f.at != null && f.e.page != null).map(f => f.at - f.e.page);
+      if (at != null && e.page != null && offs.length >= 3 && Math.abs(at - e.page - median(offs)) > 30) at = null;
+    }
+    found.push({ e, at, headed });
     if (at != null) from = at + 1;
   }
   const offs = found.filter(f => f.at != null && f.e.page != null).map(f => f.at - f.e.page);
@@ -104,7 +122,7 @@ export function locateSections(pages, { entries, end }) {
   let last = end;
   const out = [];
   for (let k = 0; k < found.length; k++) {
-    const { e, at } = found[k];
+    const { e, at, headed } = found[k];
     let start = at;
     if (start == null && offset != null && e.page != null) {
       const guess = e.page + offset, next = found.slice(k + 1).find(f => f.at != null)?.at ?? pages.length;
@@ -115,7 +133,10 @@ export function locateSections(pages, { entries, end }) {
     const printed = (e.banner || e.key) && at != null && start === at ? headingText(pages[at], e.sub || e.label) : null;
     const banner = at != null && !e.banner && pages[at][0]?.trim().match(BANNER);
     const title = [banner && titleCase(`${banner[1]} ${banner[2]}`.toUpperCase()), ...e.sub ? [e.label, printed || e.sub] : [printed || e.label]].filter(Boolean).join(': ');
-    out.push({ title: title.slice(0, 200), page: start, confirmed: at != null });
+    // A foreword or survey listed beside the chapters can also begin partway down a page
+    const alone = !e.banner && e.key && at != null && start === at && pages[at].findIndex(l => flat(l) === flat(e.key)) > 0;
+    const heading = headed && start === at ? e.banner : alone ? flat(e.key) : null;
+    out.push({ title: title.slice(0, 200), page: start, confirmed: at != null, ...heading && { heading } });
     last = start;
   }
   return { sections: out, listed: entries.length };

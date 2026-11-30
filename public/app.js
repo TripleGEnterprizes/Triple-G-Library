@@ -1,5 +1,5 @@
 import { readPdf } from './pdf.js';
-import { cleanPages, detectChapters, chapterText } from './chapters.js';
+import { cleanPages, detectChapters, chapterText, spans } from './chapters.js';
 import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
 import { makeAudio, previewVoice, VOICES } from './audio.js';
@@ -109,6 +109,8 @@ function chapterRow(c) {
   const start = el('input', { type: 'number', value: c.start + 1, min: 1, max: imported.pages.length, ariaLabel: 'Start page', required: true });
   const li = el('li', {}, el('input', { type: 'text', value: c.title, ariaLabel: 'Chapter title', required: true }),
     el('span', { className: 'note', textContent: 'Page', ariaHidden: 'true' }), start);
+  // Where the heading sits on its page; forgotten if the page number is changed
+  if (c.headed) Object.assign(li.dataset, { page: c.start + 1, line: c.line || 0 });
   if (c.check) {
     const warn = el('small', { className: 'check', textContent: 'Heading not found: check the start page.' });
     li.append(warn); start.oninput = () => warn.remove();
@@ -117,10 +119,10 @@ function chapterRow(c) {
     el('button', { type: 'button', className: 'btn', textContent: 'Preview', onclick: () => {
       if (!(preview.hidden = !preview.hidden)) {
         const i = Math.min(imported.pages.length - 1, Math.max(0, start.valueAsNumber - 1 || 0));
-        const one = { start: i, end: i };
+        const one = { start: i, end: i, line: Number(li.dataset.page) === i + 1 ? Number(li.dataset.line) : 0 };
         preview.replaceChildren(
           el('strong', { textContent: `Main text, page ${i + 1}` }), el('p', { textContent: chapterText(imported.pages, one).slice(0, 700) || '(none)' }),
-          el('strong', { textContent: 'Side notes on this page' }), el('p', { textContent: chapterText(imported.side, one).slice(0, 700) || '(none)' }));
+          el('strong', { textContent: 'Side notes on this page' }), el('p', { textContent: chapterText(imported.side, { start: i, end: i }).slice(0, 700) || '(none)' }));
       }
     } }),
     el('button', { type: 'button', className: 'btn danger', textContent: '✕', ariaLabel: 'Remove chapter', onclick: () => li.remove() }), preview);
@@ -179,7 +181,7 @@ async function importFile(file) {
 function endRebuild() {
   if (!rebuilding) return;
   rebuilding = null; job?.abort(); imported = null;
-  $('#review').hidden = $('#rebuildhead').hidden = true; $('#drop').hidden = $('#names').hidden = false;
+  $('#review').hidden = $('#rebuildhead').hidden = true; $('#drop').hidden = $('#names').hidden = $('#auto').hidden = false;
   $('#title').required = true; $('#savebook').textContent = 'Save to library';
 }
 $('#rebuild').onclick = run(async () => {
@@ -187,7 +189,7 @@ $('#rebuild').onclick = run(async () => {
   const book = current, mine = rebuilding = { id: book.id, kind: book.kind, title: book.title };
   saveNote(); if (audioUrl) saveListen(); stopAudio(); closePages(true); ready = false;
   job?.abort(); $('#review').hidden = true; show('add'); scrollTo(0, 0);
-  $('#drop').hidden = $('#names').hidden = true; $('#rebuildhead').hidden = false; $('#title').required = false;
+  $('#drop').hidden = $('#names').hidden = $('#auto').hidden = true; $('#rebuildhead').hidden = false; $('#title').required = false;
   $('#rebuildtitle').textContent = `Rebuild "${book.title}"`; $('#savebook').textContent = 'Replace chapters';
   say('Getting the saved PDF…');
   const blob = await offline.pdf(user, book.id).catch(() => null) || await api(`books/${book.id}/pdf`, { blob: true });
@@ -236,11 +238,16 @@ $('#usepicked').onclick = () => {
 $('#addch').onclick = () => $('#chapters').append(chapterRow({ title: 'New chapter', start: 0 }));
 $('#review').onsubmit = async ev => {
   ev.preventDefault();
-  const rows = [...$('#chapters').children].map(li => { const [t, p] = li.querySelectorAll('input'); return { title: t.value, start: p.valueAsNumber - 1 }; }).sort((a, b) => a.start - b.start);
+  const rows = [...$('#chapters').children].map(li => {
+    const [t, p] = li.querySelectorAll('input'), headed = Number(li.dataset.page) === p.valueAsNumber;
+    return { title: t.value, start: p.valueAsNumber - 1, ...headed && { headed, line: Number(li.dataset.line) } };
+  }).sort((a, b) => a.start - b.start);
   if (!rows.length || rows.some((r, i) => i && r.start === rows[i - 1].start)) return say('Each chapter needs its own start page.');
-  rows[0].start = 0; // nothing before the first chapter gets dropped
-  const list = rows.map((r, i) => ({ ...r, end: (rows[i + 1]?.start ?? imported.pages.length) - 1 }))
-    .map(c => ({ ...c, text: chapterText(imported.pages, c), side: chapterText(imported.side, c) })).filter(c => c.text);
+  rows[0].start = 0; rows[0].line = 0; // nothing before the first chapter gets dropped
+  // Side notes are split by whole pages
+  const whole = spans(rows.map(r => ({ start: r.start })), imported.pages.length);
+  const list = spans(rows, imported.pages.length)
+    .map((c, i) => ({ ...c, text: chapterText(imported.pages, c), side: chapterText(imported.side, whole[i]) })).filter(c => c.text);
   const button = ev.submitter; button.disabled = true; $('#bar').hidden = false; $('#bar').value = 0;
   try {
     if (rebuilding) return await replaceChapters(list);
@@ -257,7 +264,9 @@ $('#review').onsubmit = async ev => {
     // If saving the scan fails it stays on this device, ready for a rebuild
     const kept = !imported.scan || await api(`books/${id}/scan`, { method: 'PUT', body: imported.scan }).then(() => true, () => false);
     if (kept) await forget(imported.hash);
+    if ($('#autoaudio').checked) pref(queueKey(), JSON.stringify([...queued(), { id, voice: $('#autovoice').value }]));
     $('#review').hidden = true; await open('mine'); say(`"${saved}" saved to the library.`);
+    stopPreview(); runQueue();
   } catch (e) { say(e.message + ' Press save to try again.'); }
   finally { button.disabled = false; $('#bar').hidden = true; }
 };
@@ -763,15 +772,21 @@ $('#delaudio').onclick = run(async () => {
 let making;
 $('#voice').replaceChildren(...VOICES.map(([v, name]) => new Option(name, v)));
 $('#voice').value = pref('voice') || VOICES[0][0];
-$('#voice').onchange = () => { pref('voice', $('#voice').value); stopPreview(); };
-navigator.gpu?.requestAdapter().then(a => { if (a) { $('#fastpick').hidden = false; $('#fast').checked = pref('fast') !== 'off'; drawMaking(); } }).catch(() => {});
+$('#autovoice').replaceChildren(...VOICES.map(([v, name]) => new Option(name, v)));
+$('#autovoice').value = $('#voice').value;
+for (const [id, other] of [['voice', 'autovoice'], ['autovoice', 'voice']])
+  $('#' + id).onchange = () => { $('#' + other).value = $('#' + id).value; pref('voice', $('#' + id).value); stopPreview(); };
+// On by default on a computer; phones are slower, so there it waits to be asked
+$('#autoaudio').checked = pref('autoaudio') ? pref('autoaudio') === 'on' : !matchMedia('(pointer: coarse)').matches;
+$('#autoaudio').onchange = () => pref('autoaudio', $('#autoaudio').checked ? 'on' : 'off');
+const graphics = Promise.resolve(navigator.gpu?.requestAdapter()).then(a => { if (a) { $('#fastpick').hidden = false; $('#fast').checked = pref('fast') !== 'off'; drawMaking(); } }).catch(() => {});
 $('#fast').onchange = () => { pref('fast', $('#fast').checked ? 'on' : 'off'); drawMaking(); };
 const useFast = () => $('#fast').checked && !$('#fastpick').hidden;
 const speedKey = fast => `secondsPerCharacter:${fast ? 'fast' : 'standard'}`;
 // What to expect before pressing a button, using this device's own speed once it has been measured
 function drawMaking() {
   $('#makeone').disabled = $('#makeall').disabled = !!making || !!previewing;
-  $('#preview').disabled = !!making;
+  $('#preview').disabled = $('#autopreview').disabled = !!making;
   if (!current) return;
   if (making) { $('#estimate').textContent = 'Audio is being made. Its progress is at the bottom of the screen.'; return; }
   const fast = useFast(), measured = Number(pref(speedKey(fast))) || 0;
@@ -783,41 +798,69 @@ function drawMaking() {
 
 // ---- Voice preview ----
 let previewing, previewUrl;
+// The same preview works while adding a book and inside a saved one
+const previews = [['#preview', '#previewnote', '#sample', '#voice'], ['#autopreview', '#autopreviewnote', '#autosample', '#autovoice']];
 function stopPreview() {
   previewing?.abort(); previewing = null;
-  $('#sample').pause(); $('#sample').hidden = true; $('#previewnote').textContent = '';
-  $('#preview').textContent = 'Preview this voice'; drawMaking();
+  for (const [button, note, sample] of previews) { $(sample).pause(); $(sample).hidden = true; $(note).textContent = ''; $(button).textContent = 'Preview this voice'; }
+  drawMaking();
 }
-$('#preview').onclick = run(async () => {
+for (const [button, note, sample, pick] of previews) $(button).onclick = run(async () => {
   if (previewing) return stopPreview();
   if (making) return;
   stopPreview();
   const mine = previewing = new AbortController(), started = Date.now();
   let stage = '';
-  const note = () => { $('#previewnote').textContent = `${stage} ${clock((Date.now() - started) / 1000)}`; };
-  const tick = setInterval(note, 1000);
-  $('#preview').textContent = 'Stop preview'; drawMaking();
+  const show = () => { $(note).textContent = `${stage} ${clock((Date.now() - started) / 1000)}`; };
+  const tick = setInterval(show, 1000);
+  $(button).textContent = 'Stop preview'; drawMaking();
   try {
-    const blob = await previewVoice({ voice: $('#voice').value, fast: useFast(), signal: mine.signal, onProgress: p => {
+    const blob = await previewVoice({ voice: $(pick).value, fast: useFast(), signal: mine.signal, onProgress: p => {
       stage = p.stage === 'download' ? `Downloading the voice (first time only): ${Math.round(p.model * 100)}%.` : p.stage === 'speaking' ? 'Making the sample.' : 'Starting the voice.';
-      note();
+      show();
     } });
     clearInterval(tick);
     if (previewing !== mine) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = URL.createObjectURL(blob); $('#sample').src = previewUrl; $('#sample').hidden = false;
-    $('#previewnote').textContent = 'Sample ready.';
-    player.pause(); await $('#sample').play().catch(() => { $('#previewnote').textContent = 'Sample ready. Press play.'; });
-  } catch (e) { if (previewing === mine) $('#previewnote').textContent = e.message; }
+    previewUrl = URL.createObjectURL(blob); $(sample).src = previewUrl; $(sample).hidden = false;
+    $(note).textContent = 'Sample ready.';
+    player.pause(); await $(sample).play().catch(() => { $(note).textContent = 'Sample ready. Press play.'; });
+  } catch (e) { if (previewing === mine) $(note).textContent = e.message; }
   finally {
     clearInterval(tick);
-    if (previewing === mine) { previewing = null; $('#preview').textContent = 'Preview this voice'; drawMaking(); }
+    if (previewing === mine) { previewing = null; $(button).textContent = 'Preview this voice'; drawMaking(); }
+    runQueue();
   }
 });
-async function create(bookId, title, list) {
+
+// ---- Audio started automatically for books added on this device ----
+const queueKey = () => `autoaudio:${user}`;
+const queued = () => { try { return JSON.parse(pref(queueKey())) || []; } catch { return []; } };
+const unqueue = id => { const rest = queued().filter(j => j.id !== id); pref(queueKey(), rest.length ? JSON.stringify(rest) : null); };
+function runQueue() {
+  if (!clerk || !navigator.onLine || making || previewing || !queued().length) return;
+  const start = async lock => {
+    await graphics; // know whether the graphics chip is there before choosing how to make it
+    if (!lock || making || previewing) return; // another tab of the app is already doing it
+    const { id, voice } = queued()[0] || {};
+    if (!id) return;
+    let book;
+    try { book = await api('books/' + id); }
+    catch (e) { if (e.status !== 404) return; unqueue(id); return start(lock); }
+    const list = book.chapters.filter(c => !c.audio);
+    if (!list.length) { unqueue(id); return start(lock); }
+    // A failed job stays queued for the next time the app opens; a finished or stopped one does not
+    const outcome = await create(id, book.title, list, voice);
+    if (outcome && outcome !== 'failed') unqueue(id);
+    if (outcome === 'done') return start(lock);
+  };
+  (navigator.locks ? navigator.locks.request('library-audio', { ifAvailable: true }, start) : start(true)).catch(() => {});
+}
+async function create(bookId, title, list, voice = $('#voice').value) {
   if (making || previewing) return;
   stopPreview();
-  const job = making = new AbortController(), voice = $('#voice').value, fast = useFast();
+  const job = making = new AbortController(), fast = useFast();
+  let outcome = 'failed';
   const status = t => { $('#jobtext').textContent = t; };
   const started = Date.now();
   let moved = started, left = null;
@@ -863,10 +906,11 @@ async function create(bookId, title, list) {
       made.push(names[n]);
       if (current?.id === bookId) { current.chapters[c.idx].audio = 1; if (chapterIdx === c.idx) drawListen(); drawDownload().catch(() => {}); }
     }
-    $('#jobbar').value = 1;
+    $('#jobbar').value = 1; outcome = 'done';
     status(`Audio is ready for "${title}": ${made.length === 1 ? made[0] : `${made.length} chapters, ${made[0]} to ${made.at(-1)}`}.`);
   } catch (e) {
     if (!$('#jobbar').hasAttribute('value')) $('#jobbar').value = 0;
+    if (job.signal.aborted) outcome = 'stopped';
     status(job.signal.aborted ? `Stopped making audio for "${title}". Create audio again to continue where you left off.`
       : `Audio for "${title}" stopped. ${e.message} ${fast ? 'If this repeats, untick the graphics chip. ' : ''}Finished parts are kept: create audio again to continue.`);
   } finally {
@@ -874,10 +918,12 @@ async function create(bookId, title, list) {
     $('#job').classList.remove('busy'); $('#jobtime').textContent = `Ran for ${clock((Date.now() - started) / 1000)}.`;
     $('#jobstop').textContent = 'Close'; drawMaking();
   }
+  return outcome;
 }
 $('#jobstop').onclick = () => { if (making) making.abort(); else $('#job').hidden = true; };
-$('#makeone').onclick = run(() => create(current.id, current.title, [current.chapters[chapterIdx]]));
-$('#makeall').onclick = run(() => create(current.id, current.title, current.chapters.filter(c => c.idx >= chapterIdx && !c.audio).concat(current.chapters.filter(c => c.idx < chapterIdx && !c.audio))));
+async function make(list) { if (await create(current.id, current.title, list) === 'done') runQueue(); }
+$('#makeone').onclick = run(() => make([current.chapters[chapterIdx]]));
+$('#makeall').onclick = run(() => make(current.chapters.filter(c => c.idx >= chapterIdx && !c.audio).concat(current.chapters.filter(c => c.idx < chapterIdx && !c.audio))));
 
 // ---- Offline copies ----
 async function drawDownload() {
@@ -941,7 +987,7 @@ addEventListener('pagehide', () => settle(true));
 document.addEventListener('visibilitychange', () => { if (document.hidden) settle(true); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) keepState(); });
 addEventListener('pagehide', () => { saveNote(); saveListen(); });
-addEventListener('online', () => { if (clerk) sync(); else $('#reconnect').hidden = false; });
+addEventListener('online', () => { if (clerk) { sync(); runQueue(); } else $('#reconnect').hidden = false; });
 addEventListener('beforeunload', e => { if (making) e.preventDefault(); });
 $('#reconnect').onclick = () => location.reload();
 $('#search').oninput = draw; $('#kind').onchange = draw;
@@ -995,4 +1041,5 @@ run(async () => {
   // Signing out removes downloads from this device
   clerk.addListener(({ session }) => { if (session === null && navigator.onLine) { pref('lastUser', null); offline.clearAll().finally(() => location.reload()); } });
   await open('mine');
+  runQueue(); // carry on with any audio this device had not finished
 })();

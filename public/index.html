@@ -51,6 +51,13 @@
           <button type="button" class="btn primary" id="usepicked" hidden>Use ticked lines</button>
         </details>
         <ol id="chapters"></ol>
+        <div class="card" id="auto">
+          <label class="tick"><input type="checkbox" id="autoaudio"> Start making audio after saving</label>
+          <label>Voice <select id="autovoice"></select></label>
+          <button type="button" class="btn" id="autopreview">Preview this voice</button>
+          <p class="note" id="autopreviewnote" role="status"></p><audio id="autosample" controls hidden></audio>
+          <p class="note">Free: this device makes it while the app is open. If you close the app, it carries on the next time you open it here. Press Stop at any time. A computer works best.</p>
+        </div>
         <div class="add-actions"><button type="button" class="btn" id="addch">Add chapter</button>
         <button type="submit" class="btn primary big" id="savebook">Save to library</button></div>
       </form>

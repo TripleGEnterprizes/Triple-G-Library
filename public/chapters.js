@@ -1,4 +1,4 @@
-import { readContents, locateSections } from './contents.js';
+import { readContents, locateSections, flat } from './contents.js';
 // Pure functions: clean page text and split a book into chapters.
 const norm = s => s.replace(/\d+/g, '#').trim().toLowerCase();
 
@@ -42,13 +42,35 @@ export function detectChapters(pages, outline = [], contentsPages = pages) {
   }
   if (!marks.length) return { method: 'none', chapters: [{ title: 'Full text', start: 0, end: pages.length - 1 }] };
   const uniq = marks.filter((m, i) => i === 0 || m.page !== marks[i - 1].page);
-  const chapters = uniq.map((m, i) => ({ title: m.title, check: m.confirmed === false, start: m.page, end: (uniq[i + 1]?.page ?? pages.length) - 1 }));
-  if (chapters[0].start > 0) chapters.unshift({ title: 'Front matter', start: 0, end: chapters[0].start - 1 });
-  return { method, chapters };
+  const marked = uniq.map(m => {
+    const line = m.heading ? pages[m.page].findIndex(l => flat(l) === m.heading) : -1;
+    // A line or two above a heading is a page header or decoration, not the end of the chapter before
+    return { title: m.title, check: m.confirmed === false, start: m.page, ...line > 2 && { line }, ...m.heading && { headed: true } };
+  });
+  if (marked[0].start > 0 || marked[0].line) marked.unshift({ title: 'Front matter', start: 0 });
+  return { method, chapters: spans(marked, pages.length) };
 }
 
-export function chapterText(pages, { start, end }) {
-  return pages.slice(start, end + 1).map(l => l.join('\n')).join('\n')
+/** Gives each chapter its end. rows: in order, {start, line?, headed?}. A chapter with a line starts partway
+ *  down its first page, so the one before it runs on to that line. */
+export function spans(rows, total) {
+  return rows.map((row, i) => {
+    const next = rows[i + 1];
+    return { ...row, end: next ? next.start - (next.line ? 0 : 1) : total - 1,
+      ...next?.line && { endLine: next.line }, ...next?.headed && { cut: true } };
+  });
+}
+
+// The start of the next chapter's heading, left over at the foot of a page: "CH", "APTER" or "CHAPTER 5"
+const LEFTOVER = /(^|\s)(CHAPTER|CHAPTE|CHAPT|CHAP|APTER|TER|CH)(\s+\d{1,3})?\s*$/;
+export function chapterText(pages, { start, end, line = 0, endLine, cut }) {
+  const part = pages.slice(start, end + 1).map((l, i) => l.slice(i ? 0 : line, endLine != null && start + i === end ? endLine : l.length));
+  const lines = part.flat();
+  while (cut && lines.length && LEFTOVER.test(lines.at(-1))) {
+    const rest = lines.pop().replace(LEFTOVER, '').trim();
+    if (rest) lines.push(rest);
+  }
+  return lines.join('\n')
     .replace(/(\p{L})-\n(\p{Ll})/gu, '$1$2')
     .replace(/([^.!?:"”\n])\n(?=\p{Ll})/gu, '$1 ')
     .trim();
