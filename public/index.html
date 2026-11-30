@@ -101,7 +101,10 @@
       <div class="actions" id="readmode" role="group" aria-label="Read as"><button type="button" class="btn" id="astext">Read as text</button><button type="button" class="btn" id="aspages">Read book pages</button></div>
       <section class="card" id="pages" hidden aria-label="Book pages">
         <p class="note" id="pagenote" role="status"></p>
-        <div id="pageview" hidden><div id="pagebox"><canvas id="pagecanvas" role="img"></canvas></div>
+        <div id="pageview" hidden>
+          <label class="tick" id="followpick" hidden><input type="checkbox" id="follow"> Turn pages with the audio</label>
+          <p class="note" id="follownote" hidden>Timing is approximate. Turning a page yourself switches this off.</p>
+          <div id="pagebox"><canvas id="pagecanvas" role="img"></canvas></div>
           <div class="actions"><button type="button" class="btn" id="prevpage">Previous page</button><button type="button" class="btn primary" id="nextpage">Next page</button>
             <button type="button" class="btn" id="nextpic">Next picture</button><button type="button" class="btn" id="zoom" aria-pressed="false">Zoom in</button></div></div></section>
       <article id="text" class="card"></article>

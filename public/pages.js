@@ -23,6 +23,12 @@ export async function openPages(blob) {
         page.cleanup();
       });
     },
+    async text(n) {
+      const page = await doc.getPage(n);
+      const { items } = await page.getTextContent();
+      page.cleanup();
+      return items.map(it => it.str + (it.hasEOL ? '\n' : '')).join('');
+    },
     /** True when the page holds a picture big enough to matter (not a logo or bullet). */
     async hasPicture(n) {
       const page = await doc.getPage(n);

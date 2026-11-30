@@ -8,6 +8,7 @@ import * as offline from './offline.js';
 import * as outbox from './outbox.js';
 import * as course from './course.js';
 import { openPages, warmViewer, viewerSaved } from './pages.js';
+import { pageStarts, pageAt } from './follow.js';
 import { percent, teachable } from './percent.js';
 import { find } from './search.js';
 
@@ -326,7 +327,7 @@ async function loadBook(id) {
   return book;
 }
 async function loadChapter(i, position = 0, peek = false) {
-  saveNote(); settle(); closePages(); setPeek(peek);
+  saveNote(); settle(); closePages(); setPeek(peek); strayed = false;
   if (audioUrl && !player.ended) pref(listenKey(), `${player.currentTime},${Date.now()}`);
   ready = false; stopAudio(); chapterIdx = i; $('#chapter').value = i; $('#text').textContent = 'Loading…';
   const id = current.id;
@@ -608,7 +609,9 @@ async function openPageView(position) {
     }
     if (mine !== pageRun) return;
     const [first, last] = range();
+    drawFollow();
     await showPage(first + Math.round(position * (last - first)));
+    if (!player.paused) await followAudio();
   } catch (e) { if (mine === pageRun) $('#pagenote').textContent = `The pages could not be shown. ${e.message} You can still read as text.`; }
 }
 function setMode(mode) {
@@ -622,6 +625,7 @@ function setMode(mode) {
 $('#astext').onclick = run(() => setMode('text'));
 $('#aspages').onclick = run(() => setMode('pages'));
 async function turn(step) {
+  stray();
   const [first, last] = range(), n = pageNo + step;
   if (n >= first && n <= last) return showPage(n);
   const next = chapterIdx + step;
@@ -632,6 +636,7 @@ async function turn(step) {
 $('#prevpage').onclick = run(() => turn(-1));
 $('#nextpage').onclick = run(() => turn(1));
 $('#nextpic').onclick = run(async () => {
+  stray();
   const mine = pageRun, [, last] = range();
   $('#nextpic').disabled = true; $('#pagenote').textContent = 'Looking for the next picture…';
   for (let n = pageNo + 1; n <= last; n++) {
@@ -645,6 +650,34 @@ $('#zoom').onclick = () => {
   const on = $('#pagebox').classList.toggle('zoomed');
   $('#zoom').textContent = on ? 'Zoom out' : 'Zoom in'; $('#zoom').setAttribute('aria-pressed', on);
 };
+
+// ---- Turning the pages along with the audio ----
+let strayed = false, places;
+const following = () => pref('follow') !== 'off' && !strayed;
+function drawFollow() {
+  const has = !!current.chapters[chapterIdx]?.audio;
+  $('#followpick').hidden = $('#follownote').hidden = !has;
+  $('#follow').checked = following();
+}
+// Looking at another page while listening stops the pages being turned for you, until ticked again
+function stray() { if (!player.paused && following()) { strayed = true; drawFollow(); } }
+$('#follow').onchange = run(async () => { strayed = false; pref('follow', $('#follow').checked ? 'on' : 'off'); await followAudio(); });
+async function followAudio() {
+  const ready = () => following() && audioUrl && player.duration && asPages() && !$('#pageview').hidden && pdfView?.book === current.id;
+  if (!ready()) return;
+  const key = `${current.id}:${current.revision || 0}:${chapterIdx}`, [first, last] = range(), text = $('#text').textContent, view = pdfView;
+  if (places?.key !== key) {
+    // Worked out once for each chapter, from where each page's words fall in the text being read
+    const mine = places = { key, starts: null };
+    mine.starts = (async () => pageStarts(text, await Promise.all(Array.from({ length: last - first + 1 }, (_, i) => view.text(first + i)))))();
+    mine.starts.catch(() => { if (places === mine) places = null; });
+  }
+  const starts = await places.starts;
+  if (places?.key !== key || !ready()) return;
+  const n = first + pageAt(starts, player.currentTime / player.duration);
+  if (n !== pageNo) await showPage(n, false);
+}
+for (const event of ['timeupdate', 'seeked', 'play']) player.addEventListener(event, () => { followAudio().catch(() => {}); });
 
 // ---- Story artwork ----
 let artUrl;
@@ -704,7 +737,7 @@ function drawListen() {
   $('#make').hidden = !clerk || current.chapters.every(c => c.audio);
   $('#makeone').hidden = has;
   $('#delaudio').hidden = !has || !current.canDelete || !clerk;
-  drawMaking();
+  drawFollow(); drawMaking();
   $('#listennote').textContent = has ? '' : clerk ? 'No audio for this chapter yet.' : 'This chapter has no downloaded audio.';
 }
 async function playAudio() {
@@ -859,7 +892,8 @@ function runQueue() {
 async function create(bookId, title, list, voice = $('#voice').value) {
   if (making || previewing) return;
   stopPreview();
-  const job = making = new AbortController(), fast = useFast();
+  const job = making = new AbortController();
+  let fast = useFast(), slower = '';
   let outcome = 'failed';
   const status = t => { $('#jobtext').textContent = t; };
   const started = Date.now();
@@ -868,7 +902,7 @@ async function create(bookId, title, list, voice = $('#voice').value) {
   const tick = () => {
     const quiet = (Date.now() - moved) / 1000;
     $('#jobtime').textContent = [`Running ${clock((Date.now() - started) / 1000)}`, left == null ? '' : duration(left),
-      quiet > 180 ? `no new progress for ${clock(quiet)}. If this keeps up, press Stop and try again${fast ? ' with the graphics chip unticked' : ''}` : ''].filter(Boolean).join(', ') + '.';
+      quiet > 180 ? `no new progress for ${clock(quiet)}. A stuck part is restarted automatically` : ''].filter(Boolean).join(', ') + '.' + slower;
   };
   const timer = setInterval(tick, 1000);
   $('#job').hidden = false; $('#job').classList.add('busy'); $('#jobbar').removeAttribute('value'); $('#jobstop').textContent = 'Stop';
@@ -888,7 +922,8 @@ async function create(bookId, title, list, voice = $('#voice').value) {
         const { text } = await api(`books/${bookId}/chapters/${c.idx}`);
         const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, fast, signal: job.signal, onProgress: p => {
           moved = Date.now(); left = p.secondsLeft ?? null;
-          if (p.secondsPerCharacter) pref(speedKey(fast), String(p.secondsPerCharacter));
+          if (p.stage === 'slower') { fast = false; slower = ' The graphics chip kept failing, so this is carrying on without it. It will be slower.'; return tick(); }
+          if (p.secondsPerCharacter) pref(speedKey(p.fast), String(p.secondsPerCharacter));
           if (p.stage === 'download') { $('#jobbar').value = p.model; return status(`Downloading the voice (first time only): ${Math.round(p.model * 100)}%`); }
           if (p.stage === 'starting') { $('#jobbar').removeAttribute('value'); return status(`${label}. Starting the voice. This can take a minute…`); }
           $('#jobbar').value = p.fraction;
@@ -896,6 +931,7 @@ async function create(bookId, title, list, voice = $('#voice').value) {
           status(`${label}. ${finished} of ${p.parts} parts made (${share && share < 10 ? share.toFixed(1) : Math.floor(share)}%)${finished < p.parts ? `, making part ${finished + 1}` : ''}.`);
           tick();
         } });
+        fast = result.fast; // stay without the graphics chip for the chapters that follow
         if (result.blob.size > 95 * 1024 * 1024) throw new Error(`"${c.title}" is too long to save as one audio file. Split it into smaller chapters.`);
         status(`${label}. Saving…`); moved = Date.now(); left = null;
         if ((await api('books/' + bookId)).revision !== revision) throw rebuilt();
