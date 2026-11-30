@@ -23,11 +23,16 @@ const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(
 async function api(path, { method = 'GET', body, raw, type, blob } = {}) {
   if (!clerk) throw noConnection();
   let r;
-  try {
-    const headers = { authorization: `Bearer ${await clerk.session.getToken()}` };
+  const send = async skipCache => {
+    const headers = { authorization: `Bearer ${await clerk.session.getToken(skipCache ? { skipCache } : undefined)}` };
     if (body) headers['content-type'] = 'application/json';
     if (raw) headers['content-type'] = type;
-    r = await fetch('/api/' + path, { method, headers, body: raw || (body && JSON.stringify(body)) });
+    return fetch('/api/' + path, { method, headers, body: raw || (body && JSON.stringify(body)) });
+  };
+  try {
+    r = await send();
+    // A saved sign-in token can run out while the tab sits busy or asleep: fetch a new one and try once more
+    if (r.status === 401) r = await send(true);
     if (blob && r.ok) return await r.blob();
   } catch { throw noConnection(); }
   const data = await r.json().catch(() => ({}));
