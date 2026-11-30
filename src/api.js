@@ -1,4 +1,4 @@
-import { writeLesson, DAILY_UNITS, LESSON_COST, FLOW_COST, QUESTION_COST } from './lessons.js';
+import { writeLesson, sections, DAILY_UNITS, SECTION_COST, FLOW_COST, QUESTION_COST } from './lessons.js';
 import { drawFlow } from './flow.js';
 import { answer } from './ask.js';
 import { drawScene } from './art.js';
@@ -23,6 +23,9 @@ async function saveText(files, key, b) {
   await files.put(key, text);
   if (side.trim()) await files.put(sideKey(key), side); else await files.delete(sideKey(key));
 }
+/** Scores belong to the questions they were earned on, so they go with the lesson. */
+const dropLesson = (db, id, idx) => db.batch([db.prepare('DELETE FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx),
+  db.prepare('DELETE FROM scores WHERE book_id = ? AND quiz = ?').bind(id, String(idx))]);
 /** Counts the cost before calling the AI, so the daily budget cannot be passed. */
 const spend = (db, cost) => db.prepare(`INSERT INTO ai_use (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + excluded.count WHERE count + excluded.count <= ${DAILY_UNITS} RETURNING count`)
   .bind(new Date().toISOString().slice(0, 10), cost).first();
@@ -267,23 +270,27 @@ export async function handle(req, env, user) {
     if (n === undefined || !int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
     if (m === 'DELETE') {
       if (!manager) return json({ error: 'Only the uploader or an admin can replace a lesson' }, 403);
-      await db.prepare('DELETE FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).run();
+      await dropLesson(db, id, idx);
       return json({ ok: true });
     }
+    // A replacement is written first, so the old lesson survives if the AI fails
+    const replace = url.searchParams.has('replace');
+    if (replace && !manager) return json({ error: 'Only the uploader or an admin can replace a lesson' }, 403);
     if (book.status !== 'ready' || book.kind !== 'course') return json({ error: 'Lessons are for courses' }, 400);
     const saved = () => db.prepare('SELECT data FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).first();
     const old = await saved();
-    if (old) return json({ lesson: JSON.parse(old.data) });
+    if (old && !replace) return json({ lesson: JSON.parse(old.data) });
     const chapter = await db.prepare('SELECT title, text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
     const file = chapter && await env.FILES.get(chapter.text_key);
     if (!file) return json({ error: 'Not found' }, 404);
     const body = await file.text();
     if (body.trim().length < 300) return json({ error: 'This module is too short for a lesson' }, 400);
-    if (!await spend(db, LESSON_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
+    if (!await spend(db, SECTION_COST * sections(body).length)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
     let lesson;
     try { lesson = await writeLesson(env.AI, chapter.title, body); }
     catch (e) { console.error(e); return json({ error: `The AI could not write this lesson. Try again; if it keeps failing, today's free allowance may be used up. ${LATER}` }, 502); }
-    if (!lesson) return json({ error: 'The AI returned an unusable lesson. Try again.' }, 502);
+    if (!lesson) return json({ error: 'The AI could not write a quiz that passed the checks. Try again.' }, 502);
+    if (replace) await dropLesson(db, id, idx);
     await db.prepare('INSERT OR IGNORE INTO lessons (book_id, chapter_idx, data, created_by, created_at) VALUES (?,?,?,?,?)')
       .bind(id, idx, JSON.stringify(lesson), user, Date.now()).run();
     return json({ lesson: JSON.parse((await saved()).data) }, 201);

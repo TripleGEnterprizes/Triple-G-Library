@@ -412,8 +412,9 @@ $('#donebtn').onclick = () => {
 
 // ---- Lessons, quizzes and the course test ----
 const writing = new Set();
-function saveScore(key, score, total) {
-  const percent = Math.round(score / total * 100), best = Math.max(percent, current.scores[key]?.best || 0);
+// score is the first try; learned means every question has since been answered correctly
+function saveScore(key, score, total, learned) {
+  const percent = learned ? 100 : Math.round(score / total * 100), best = Math.max(percent, current.scores[key]?.best || 0);
   const entry = current.scores[key] = { score, total, best };
   change(`books/${current.id}/scores/${key}`, 'PUT', { ...entry, at: Date.now() }); keepState(); later();
   return entry;
@@ -427,33 +428,33 @@ function drawLesson() {
     if (writing.has(key)) return;
     writing.add(key); drawLesson();
     try {
-      if (replace) { await api(`books/${book.id}/lessons/${i}`, { method: 'DELETE' }); delete book.lessons[i]; }
-      book.lessons[i] = (await api(`books/${book.id}/lessons/${i}`, { method: 'POST' })).lesson;
+      book.lessons[i] = (await api(`books/${book.id}/lessons/${i}${replace ? '?replace=1' : ''}`, { method: 'POST' })).lesson;
+      if (replace) delete book.scores[i];
       say('');
     } catch (e) { say(e.message); if (current === book && chapterIdx === i) $('#lessonmsg').textContent = e.message; }
     finally {
       writing.delete(key); offline.keepState(user, book.id, { lessons: book.lessons }).catch(() => {});
-      if (current === book && chapterIdx === i) { const failed = $('#lessonmsg').textContent; drawLesson(); $('#lessonmsg').textContent = book.lessons[i] ? '' : failed; drawTest(); }
+      if (current === book && chapterIdx === i) { const failed = $('#lessonmsg').textContent; drawLesson(); $('#lessonmsg').textContent = failed; drawTest(); }
     }
   };
   $('#lessonmsg').textContent = '';
   $('#lessonbody').replaceChildren(...writing.has(key) ? [el('p', { className: 'note', textContent: 'Writing the lesson. This can take a minute.' })]
     : course.lesson(book.lessons[i], book.scores[i], {
       create: online && (() => create(false)),
-      replace: online && book.canDelete && (() => { if (confirm('Write a new lesson? The current one is removed for everyone.')) create(true); }),
-      score: (n, total) => saveScore(String(i), n, total),
+      replace: online && book.canDelete && (() => { if (confirm('Write a new lesson? It replaces the current one for everyone, and its quiz scores start over.')) create(true); }),
+      score: (n, total, learned) => saveScore(String(i), n, total, learned),
     }));
 }
 function drawTest() {
   if (current.kind !== 'course') return;
   const taught = current.chapters.filter(c => c.title !== 'Front matter' && current.lessons[c.idx]).map(c => current.lessons[c.idx]);
-  const all = taught.flatMap(l => l.questions), ready = taught.length >= 2;
+  const ready = taught.length >= 2;
   $('#testarea').replaceChildren();
   $('#testbtn').hidden = !ready;
-  $('#testnote').textContent = ready ? course.scoreText(current.scores.final) || `Up to 20 questions from ${taught.length} lessons.` : 'The course test opens when two modules have lessons.';
+  $('#testnote').textContent = ready ? course.scoreText(current.scores.final) || `Questions from all ${taught.length} lessons. Keep going until you have learned every one.` : 'The course test opens when two modules have lessons.';
   $('#testbtn').onclick = () => {
     $('#testbtn').hidden = true;
-    $('#testarea').replaceChildren(course.quiz(course.shuffled(all).slice(0, 20), (n, total) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total)); }));
+    $('#testarea').replaceChildren(course.quiz(course.testQuestions(taught.map(l => l.questions)), (n, total, learned) => { $('#testnote').textContent = course.scoreText(saveScore('final', n, total, learned)); }));
   };
 }
 

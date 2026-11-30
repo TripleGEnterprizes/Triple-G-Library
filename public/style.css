@@ -76,6 +76,7 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 .quiz .right { color: var(--accent); }
 .quiz .wrong { color: var(--bad); }
 .quiz .result { font-weight: 700; }
+.quiz blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--accent); }
 #overallbar { margin-bottom: 14px; }
 #autoplay { margin: 4px 0 10px; display: block; }
 #ask { margin-bottom: 12px; }

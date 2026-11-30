@@ -4,7 +4,13 @@ import { handle } from '../src/api.js';
 test('upload, share, progress and delete', async () => {
   const { env, dispose } = await getPlatformProxy({ persist: false, remoteBindings: false });
   let aiCalls = 0;
-  env.AI = { run: async () => { aiCalls++; return { response: { summary: 'S', points: ['P'], questions: [1, 2, 3].map(i => ({ question: 'Q' + i, correct: 'yes', wrong: ['a', 'b', 'c'], why: 'w' })) } }; } };
+  env.AI = { run: async (model, input) => {
+    aiCalls++;
+    const asked = input.messages[1].content;
+    // The checking pass: answer each question with the letter beside "yes"
+    if (input.messages[0].content.startsWith('You check an exam')) return { response: { answers: [...asked.matchAll(/^([ABCD])\. yes$/gm)].map(m => m[1]) } };
+    return { response: { summary: 'S', points: ['P'], questions: [1, 2, 3].map(i => ({ point: 1, question: 'Q' + i, quote: 'Words to learn. Words to learn.', correct: 'yes', wrong: ['a', 'b', 'c'], why: 'w' })) } };
+  } };
   try {
     // The Node proxy cannot pass a request stream to local R2; real Workers can.
     const r2 = env.FILES;
@@ -63,14 +69,23 @@ test('upload, share, progress and delete', async () => {
     assert.equal(made.status, 201);
     assert.equal(made.lesson.questions[0].options[made.lesson.questions[0].answer], 'yes');
     assert.equal((await call('u1', 'POST', `books/${id}/lessons/0`)).status, 200);
-    assert.equal(aiCalls, 1);
+    assert.equal(aiCalls, 2); // written, then checked
     assert.equal((await call('u2', 'DELETE', `books/${id}/lessons/0`)).status, 403);
+    assert.equal((await call('u2', 'POST', `books/${id}/lessons/0?replace=1`)).status, 403);
     await call('u2', 'PUT', `books/${id}/scores/0`, { score: 3, total: 3, best: 100, at: now });
     await call('u2', 'PUT', `books/${id}/scores/0`, { score: 1, total: 3, best: 33, at: now + 1 });
     assert.equal((await call('u2', 'PUT', `books/${id}/scores/final`, { score: 4, total: 3, best: 1, at: now })).status, 400);
     const scored = await call('u2', 'GET', `books/${id}`);
     assert.deepEqual(scored.scores[0], { score: 1, total: 3, best: 100 });
     assert.deepEqual((await call('u1', 'GET', `books/${id}`)).scores, {});
+    // A failed replacement keeps the old lesson and its scores; a good one starts the scores over
+    const working = env.AI.run;
+    env.AI.run = async () => { throw new Error('down'); };
+    assert.equal((await call('u1', 'POST', `books/${id}/lessons/0?replace=1`)).status, 502);
+    assert.ok((await call('u2', 'GET', `books/${id}`)).lessons[0] && (await call('u2', 'GET', `books/${id}`)).scores[0]);
+    env.AI.run = working;
+    assert.equal((await call('u1', 'POST', `books/${id}/lessons/0?replace=1`)).status, 201);
+    assert.deepEqual((await call('u2', 'GET', `books/${id}`)).scores, {});
     await call('u1', 'DELETE', `books/${id}/lessons/0`);
     const listed = (await call('u2', 'GET', 'books?scope=all')).books[0];
     assert.equal(typeof listed.percent, 'number');
@@ -83,7 +98,7 @@ test('upload, share, progress and delete', async () => {
     await env.DB.prepare('UPDATE ai_use SET count = 80').run();
     assert.equal((await call('u2', 'POST', `books/${id}/ask`, { question: 'Why?', passages: [{ chapter: 0, start: 0, end: 80 }] })).status, 429);
     assert.equal((await call('u1', 'POST', `books/${id}/lessons/0`)).status, 429);
-    assert.equal(aiCalls, 1);
+    assert.equal(aiCalls, 4);
     // Story artwork
     assert.equal((await call('u2', 'POST', `books/${id}/art/0`)).status, 400);
     assert.equal((await call('u2', 'PATCH', `books/${id}`, { kind: 'story' })).status, 403);
