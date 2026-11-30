@@ -142,7 +142,17 @@ function terms(text) {
 function hidden(term, meaning) {
   const own = (term.match(/[\p{L}\d]{3,}/gu) || []).filter(w => !COMMON.has(w.toLowerCase()));
   const shown = own.reduce((m, w) => m.replace(new RegExp(`(?<![\\p{L}])${w.replace(/(?:es|s)$/i, '')}(?:es|s)?(?![\\p{L}])`, 'giu'), '_____'), meaning);
-  return (shown.match(/_____/g) || []).length <= 3 ? shown : null;
+  // One blank for words that sit together, so the count of blanks hints at nothing
+  const joined = shown.replace(/_____(?:[ -]+_____)+/g, '_____');
+  return (joined.match(/_____/g) || []).length <= 3 ? joined : null;
+}
+
+/** "Real-Time Data" and "Real-Time Updates" are too alike to be choices together. A shared last word
+ *  ("Box Kite", "Delta Kite") or a difference of one letter ("Class B Airspace", "Class C Airspace") is fine. */
+function alike(a, b) {
+  const [x, y] = [a, b].map(t => t.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  const shared = x.filter((w, i) => w.length >= 4 && y.includes(w) && (i < x.length - 1 || y.indexOf(w) < y.length - 1));
+  return shared.length > 0 && [...x.filter(w => !y.includes(w)), ...y.filter(w => !x.includes(w))].some(w => w.length > 2);
 }
 
 /** Questions for one chapter. book is all the text, used to find believable wrong answers. */
@@ -176,7 +186,8 @@ export function fillQuestions(chapter, book = chapter, random = Math.random) {
     const parts = new Set(words(term));
     const others = [...every].filter(([k]) => k !== name && !k.includes(name) && !name.includes(k))
       .map(([k, t]) => ({ term: t.term, rank: (words(t.term).some(w => parts.has(w)) ? 0 : 2) + (own.has(k) ? 0 : 1) + random() }))
-      .sort((a, b) => a.rank - b.rank).slice(0, 3);
+      .sort((a, b) => a.rank - b.rank)
+      .reduce((picked, t) => (picked.length < 3 && ![term, ...picked.map(p => p.term)].some(p => alike(p, t.term)) ? [...picked, t] : picked), []);
     if (shown && others.length === 3) out.push(make(`Which of these does the book describe this way? “${shown}”`, term, others.map(o => o.term), quote));
   }
   return out;

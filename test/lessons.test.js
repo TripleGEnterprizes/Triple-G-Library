@@ -69,3 +69,18 @@ test('the second model stands in when the stronger one cannot be used', async ()
     ? JSON.stringify({ answers: [...input.messages[1].content.matchAll(/^([ABCD])\. right$/gm)].map(x => x[1]) }) : 'Here:\n```json\n' + JSON.stringify(data([good, good, good])) + '\n```' } }] }) };
   assert.deepEqual((await writeLesson(strong, 'T', source)).models, ['@cf/openai/gpt-oss-120b']);
 });
+test('reasons are cut from answers and questions with careless choices are dropped', () => {
+  const reasoned = { ...good, correct: 'Postpone the flight, because rain does harm.', wrong: ['Fly at once, since it is dry', 'Fly higher up', 'Fly much lower'] };
+  const careless = { ...good, wrong: ['Ignore the moisture', 'bbbbb', 'ccccc'] };
+  const out = tidy(data([reasoned, careless]), source, () => 0);
+  assert.equal(out.questions.length, 1);
+  assert.deepEqual(out.questions[0].options.slice(0, 2), ['Postpone the flight', 'Fly at once']);
+});
+test('the checker removes unsupported answers, and easy ones when enough remain', async () => {
+  const run = (count, flags) => writeLesson({ run: async (m, input) => (input.messages[0].content.startsWith('You check an exam')
+    ? { response: { answers: [...input.messages[1].content.matchAll(/^([ABCD])\. right$/gm)].map(x => x[1]), ...flags } }
+    : { response: data(Array.from({ length: count }, (_, i) => ({ ...good, question: 'Q' + i }))) }) }, 'T', source);
+  const names = async (...a) => (await run(...a)).questions.map(q => q.question);
+  assert.deepEqual(await names(6, { unsupported: [1], giveaway: [2, 3] }), ['Q3', 'Q4', 'Q5']);
+  assert.deepEqual(await names(5, { unsupported: [1], giveaway: [2, 3] }), ['Q1', 'Q2', 'Q3', 'Q4']);
+});

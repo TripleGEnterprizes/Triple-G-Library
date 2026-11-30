@@ -77,3 +77,9 @@ test('a quiz mixes the three kinds and keeps printed order where it matters', ()
   const fixed = { options: ['x', 'y', 'Both A and B'], answer: 2 };
   assert.equal(reordered(fixed), fixed);
 });
+test('choices that are nearly the same term are never offered together', () => {
+  const terms = ['Real Time Data', 'Real Time Updates', 'Radar Imagery', 'Forecast Models', 'Class B Airspace', 'Class C Airspace'];
+  const text = terms.map((t, i) => `${t}: A thing numbered ${i} that pilots look at before they set off on a flight.`).join('\n');
+  for (let i = 0; i < 20; i++) for (const q of fillQuestions(text)) assert.ok(!(q.options.includes('Real Time Data') && q.options.includes('Real Time Updates')));
+  assert.ok(fillQuestions(text).some(q => q.options.includes('Class B Airspace') && q.options.includes('Class C Airspace')));
+});
