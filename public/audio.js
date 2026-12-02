@@ -2,6 +2,7 @@
 import { splitText } from './speech.js';
 import * as store from './store.js';
 import { watch, limit, nextTry } from './stall.js';
+import { voicedPieces, signature } from './dialogue.js';
 
 export const VOICES = [['af_heart', 'Heart (US, woman)'], ['af_bella', 'Bella (US, woman)'], ['am_michael', 'Michael (US, man)'], ['am_fenrir', 'Fenrir (US, man)'], ['bf_emma', 'Emma (British, woman)'], ['bm_george', 'George (British, man)']];
 let worker, fastLoaded, seq = 0;
@@ -63,15 +64,17 @@ export async function previewVoice({ voice, fast = false, signal, onProgress }) 
 
 /** key identifies the chapter on this device. onProgress({stage: 'starting' | 'download' | 'speaking' | 'done', part, parts,
  *  fraction, model, secondsLeft, secondsPerCharacter, fast}). fast turns false if the graphics chip had to be dropped. */
-export async function makeAudio({ key, text, voice, fast = false, signal, onProgress }) {
-  const pieces = splitText(text), prefix = `${key}:${voice}:${text.length}:`;
+export async function makeAudio({ key, text, voice, plan, fast = false, signal, onProgress }) {
+  // With a plan, each piece has its own voice: the narrator's for narration, a character's for their lines
+  const pieces = plan ? voicedPieces(text, { ...plan, narrator: voice }) : splitText(text).map(t => ({ text: t, voice })),
+    prefix = `${key}:${plan ? signature({ ...plan, narrator: voice }) : voice}:${text.length}:`;
   if (!pieces.length) throw new Error('This chapter has no text to read.');
   const have = new Set(await store.list('parts', prefix));
-  const total = pieces.reduce((n, p) => n + p.length, 0), out = [];
+  const total = pieces.reduce((n, p) => n + p.text.length, 0), out = [];
   let done = 0, spent = 0, made = 0, wake;
   try { wake = await navigator.wakeLock?.request('screen'); } catch {}
   try {
-    for (const [i, piece] of pieces.entries()) {
+    for (const [i, { text: piece, voice }] of pieces.entries()) {
       signal.throwIfAborted();
       const k = prefix + String(i).padStart(5, '0');
       let blob = have.has(k) ? await store.get('parts', k) : null;

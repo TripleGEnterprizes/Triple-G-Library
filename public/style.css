@@ -127,3 +127,7 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 .review textarea { width: 100%; }
 .review label.tick { display: flex; }
 .review label.tick input[type=radio] { display: inline-block; width: 18px; margin: 3px 0 0; }
+
+.castline { display: flex; gap: 10px; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 6px 0; }
+.castline p { margin: 0; font-size: .92rem; overflow-wrap: anywhere; }
+.castline select { flex: 0 0 auto; max-width: 45%; }

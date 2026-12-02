@@ -6,6 +6,7 @@ import { chip } from './stall.js';
 import { recognise, arrange, usable, keepScan, forget } from './ocr.js';
 import { readContents, locatePicked } from './contents.js';
 import { makeAudio, previewVoice, VOICES } from './audio.js';
+import { parse as parseSpeech, speakers as lineSpeakers, cast as castOf, assign as assignVoices } from './dialogue.js';
 import { estimate, clock, wait } from './timing.js';
 import * as offline from './offline.js';
 import * as outbox from './outbox.js';
@@ -294,7 +295,7 @@ $('#review').onsubmit = async ev => {
 };
 
 // ---- Reader and progress ----
-let current, chapterIdx = 0, timer, ready = false, audioUrl, heardElsewhere;
+let chapterBody = '', current, chapterIdx = 0, timer, ready = false, audioUrl, heardElsewhere;
 const player = $('#audio');
 const sidePref = () => pref('sidenotes') === 'end';
 const path = (what, i = chapterIdx) => `books/${current.id}/${what}${['progress', 'listening'].includes(what) ? '' : '/' + i}`;
@@ -357,6 +358,7 @@ async function loadChapter(i, position = 0, peek = false) {
   if (chapterIdx !== i || current.id !== id) return;
   $('#sidetext').textContent = side || '';
   $('#sidemode').value = sidePref() ? 'end' : 'off';
+  chapterBody = text; drawCast();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
   drawModule(); drawOverall(); drawLesson(); drawTest(); drawFlow(); drawListen(); drawMode(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
@@ -901,6 +903,66 @@ function drawMaking() {
     rest.length ? `All ${rest.length} remaining: ${time(rest)}.` : '', measured ? '' : 'These are rough until this device has made some audio.'].filter(Boolean).join(' ');
 }
 
+
+// ---- Character voices ----
+// Kept on this device, per book: whether it is on, each character's voice, and the reader's corrections per chapter.
+const castKey = id => `cast:${id}`;
+const castGet = id => { try { return { on: false, voices: {}, fixes: {}, ...JSON.parse(pref(castKey(id))) }; } catch { return { on: false, voices: {}, fixes: {} }; } };
+const castSet = (id, s) => pref(castKey(id), JSON.stringify(s));
+/** What the audio maker needs for one chapter, or null when the book reads in one voice. */
+function castPlan(id, idx) {
+  const s = castGet(id);
+  return s.on ? { voices: s.voices, fixes: s.fixes[idx] || {} } : null;
+}
+function drawCast() {
+  if (!current) return;
+  const id = current.id, s = castGet(id), idx = chapterIdx;
+  $('#cast').checked = s.on; $('#castbox').hidden = !s.on;
+  if (!s.on) return;
+  const { lines } = parseSpeech(chapterBody), fixes = s.fixes[idx] || {};
+  if (!lines.length) { $('#castnote').textContent = 'No spoken lines were found in this chapter, so the narrator reads all of it.'; $('#castlist').replaceChildren(); $('#castlines').replaceChildren(); $('#castpreview').disabled = true; return; }
+  $('#castpreview').disabled = false;
+  const names = castOf(lines, fixes).map(c => c.name);
+  s.voices = assignVoices(names, s.voices, VOICES.map(v => v[0]), $('#voice').value);
+  castSet(id, s);
+  const save = () => { castSet(id, s); drawCast(); };
+  const voiceBox = (value, onchange) => { const b = el('select', { onchange: () => onchange(b.value) }, ...VOICES.map(([v, n]) => new Option(n, v))); b.value = value; return b; };
+  $('#castnote').textContent = `${lines.length} spoken lines and ${names.length} ${names.length === 1 ? 'character' : 'characters'} found in this chapter. Choose a voice for each. The narrator uses the voice picked above.`;
+  $('#castlist').replaceChildren(...castOf(lines, fixes).map(c => el('label', {}, `${c.name} (${c.count} ${c.count === 1 ? 'line' : 'lines'}) `, voiceBox(s.voices[c.name], v => { s.voices[c.name] = v; castSet(id, s); }))));
+  const who = lineSpeakers(lines, fixes);
+  $('#castlines').replaceChildren(...lines.slice(0, 60).map(l => {
+    const pick = el('select', { onchange: () => { (s.fixes[idx] ||= {})[l.n] = pick.value; save(); } },
+      new Option('Narrator', ''), ...[...new Set([...names, ...(who[l.n] ? [who[l.n]] : [])])].map(n => new Option(n, n)), new Option('Someone else…', '\u0000'));
+    pick.value = who[l.n] || '';
+    pick.onchange = () => {
+      let name = pick.value;
+      if (name === '\u0000') { name = (prompt('Who says this line?') || '').trim().slice(0, 40); if (!name) return drawCast(); }
+      (s.fixes[idx] ||= {})[l.n] = name; s.voices = assignVoices([name].filter(Boolean), s.voices, VOICES.map(v => v[0]), $('#voice').value); save();
+    };
+    return el('div', { className: 'castline' }, el('p', { textContent: `“${l.text.slice(0, 160)}${l.text.length > 160 ? '…' : ''}”` }), pick);
+  }), ...(lines.length > 60 ? [el('p', { className: 'note', textContent: `Showing the first 60 of ${lines.length} lines.` })] : []));
+}
+$('#cast').onchange = () => { if (!current) return; const s = castGet(current.id); s.on = $('#cast').checked; castSet(current.id, s); drawCast(); };
+$('#voice').addEventListener('change', () => { if (current) drawCast(); });
+let castPreviewing;
+$('#castpreview').onclick = run(async () => {
+  if (castPreviewing) return castPreviewing.abort();
+  if (making || previewing) return;
+  const id = current.id, idx = chapterIdx, plan = castPlan(id, idx), { lines } = parseSpeech(chapterBody);
+  // About a minute from the first spoken line, cut at a paragraph
+  const from = chapterBody.lastIndexOf('\n', chapterBody.indexOf(lines[0].text)) + 1, sample = chapterBody.slice(from, from + 700).replace(/[^\n]*$/, m => (chapterBody.length > from + 700 ? '' : m));
+  const mine = castPreviewing = new AbortController(), started = Date.now(), note = $('#castpreviewnote');
+  $('#castpreview').textContent = 'Stop';
+  try {
+    const result = await makeAudio({ key: `castpreview:${id}:${idx}`, text: sample || chapterBody.slice(from, from + 700), voice: $('#voice').value, plan, fast: useFast(), signal: mine.signal,
+      onProgress: p => { note.textContent = p.stage === 'download' ? `Downloading the voice (first time only): ${Math.round(p.model * 100)}%.` : `Making the sample: ${p.part || 0} of ${p.parts || '?'} parts. ${clock((Date.now() - started) / 1000)}`; } });
+    await result.forget();
+    $('#castsample').src = URL.createObjectURL(result.blob); $('#castsample').hidden = false; note.textContent = 'Sample ready.';
+    player.pause(); await $('#castsample').play().catch(() => { note.textContent = 'Sample ready. Press play.'; });
+  } catch (e) { note.textContent = mine.signal.aborted ? 'Stopped.' : e.message; }
+  finally { castPreviewing = null; $('#castpreview').textContent = "Hear this chapter's first lines"; }
+});
+
 // ---- Voice preview ----
 let previewing, previewUrl;
 // The same preview works while adding a book and inside a saved one
@@ -996,7 +1058,12 @@ async function create(bookId, title, list, voice = $('#voice').value) {
         // Each chapter gives the graphics chip a fresh chance, unless it has just failed twice running
         const tried = fast = graphicsChip.use(), after = list.length - n - 1;
         if (tried) slower = '';
-        const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, fast, signal: job.signal, onProgress: p => {
+        const plan = castPlan(bookId, c.idx);
+        if (plan) { // characters in chapters not opened yet still get voices, and keep them in later chapters
+          const s = castGet(bookId);
+          s.voices = plan.voices = assignVoices(castOf(parseSpeech(text).lines, plan.fixes).map(x => x.name), s.voices, VOICES.map(v => v[0]), voice); castSet(bookId, s);
+        }
+        const result = await makeAudio({ key: `${bookId}:${c.idx}`, text, voice, plan, fast, signal: job.signal, onProgress: p => {
           moved = Date.now(); left = p.secondsLeft ?? null;
           if (p.stage === 'slower') {
             fast = false;

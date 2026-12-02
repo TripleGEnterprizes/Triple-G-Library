@@ -81,6 +81,14 @@
           <label>Voice <select id="voice"></select></label>
           <button type="button" class="btn" id="preview">Preview this voice</button>
           <p class="note" id="previewnote" role="status"></p><audio id="sample" controls hidden></audio>
+          <label class="tick" id="castpick"><input type="checkbox" id="cast"> Give characters their own voices (for story books)</label>
+          <div id="castbox" hidden>
+            <p class="note" id="castnote" role="status"></p>
+            <div id="castlist"></div>
+            <details id="castcheck"><summary>Check who says each line</summary><p class="note">The app guesses from words like “said Maria”. Fix any line it got wrong. The narrator reads lines with no speaker.</p><div id="castlines"></div></details>
+            <button type="button" class="btn" id="castpreview">Hear this chapter's first lines</button>
+            <p class="note" id="castpreviewnote" role="status"></p><audio id="castsample" controls hidden></audio>
+          </div>
           <label class="tick" id="fastpick" hidden><input type="checkbox" id="fast"> Use the graphics chip (larger first download, about 330 MB)</label>
           <p class="note" id="estimate"></p>
           <div class="actions"><button type="button" class="btn primary" id="makeone">This chapter</button><button type="button" class="btn" id="makeall">All remaining chapters</button></div>
