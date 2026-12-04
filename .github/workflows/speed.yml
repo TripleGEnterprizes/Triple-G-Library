@@ -8,7 +8,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm init -y >/dev/null && npm i kokoro-js 2>&1 | tail -2
+      - run: |
+          npm init -y >/dev/null; npm i kokoro-js > inst.txt 2>&1; C=$?; echo "::notice title=install::exit $C $(tail -c 700 inst.txt | tr '\n' ' ')"; ls node_modules | head -5 | tr '\n' ' '
       - name: cpu
         run: |
           echo "::notice title=cpu::$(nproc) cores, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2), $(free -g | awk '/Mem/{print $2}') GB"
