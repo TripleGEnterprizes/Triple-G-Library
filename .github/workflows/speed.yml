@@ -1,25 +1,18 @@
 name: speed
 on: { push: { branches: [speedtest] } }
 jobs:
-  bench:
+  selftest:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    env: { ONNXRUNTIME_NODE_INSTALL_CUDA: skip }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: |
-          set +e; export ONNXRUNTIME_NODE_INSTALL_CUDA=skip; npm init -y >/dev/null; npm i kokoro-js > inst.txt 2>&1; C=$?
-          echo "::notice title=install::exit $C $(head -c 700 inst.txt | tr -cd 'A-Za-z0-9 ._:/@-')"
-          ls node_modules 2>&1 | head -3 | tr '\n' ' ' || true
+          set +e
+          npm install --prefix runner --no-audit --no-fund > inst.txt 2>&1
+          SELF_TEST=1 node runner/run.mjs > st.txt 2>&1
+          D=$(ffprobe -v error -show_entries format=duration:stream=codec_name,sample_rate,channels,bit_rate -of default=nw=1 sample.mp3 2>&1 | tr '\n' ' ')
+          echo "::notice title=selftest::$(head -c 300 st.txt | tr -cd 'A-Za-z0-9 ._:/@-') | $D"
           exit 0
-      - name: cpu
-        run: |
-          echo "::notice title=cpu::$(nproc) cores, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2), $(free -g | awk '/Mem/{print $2}') GB"
-      - name: one worker
-        run: |
-          node bench.mjs short one > one.txt 2>&1 || true; echo "::notice title=one worker::$(head -c 900 one.txt | tr "\n" " ")"
-      - name: two workers at once
-        run: |
-          (node bench.mjs short a > a.txt 2>&1 &) ; node bench.mjs short b > b.txt 2>&1 || true; sleep 8
-          echo "::notice title=two workers::$(head -c 450 a.txt | tr "\n" " ") || $(head -c 450 b.txt | tr "\n" " ")"
