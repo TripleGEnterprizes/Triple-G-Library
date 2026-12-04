@@ -14,8 +14,8 @@ jobs:
           echo "::notice title=cpu::$(nproc) cores, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2), $(free -g | awk '/Mem/{print $2}') GB"
       - name: one worker
         run: |
-          R=$(node bench.mjs short one 2>&1 | tail -1); echo "$R"; echo "::notice title=one worker::$R"
+          node bench.mjs short one > one.txt 2>&1 || true; echo "::notice title=one worker::$(head -c 900 one.txt | tr "\n" " ")"
       - name: two workers at once
         run: |
-          (node bench.mjs short a > a.txt 2>&1 &) ; node bench.mjs short b > b.txt 2>&1; sleep 5
-          echo "::notice title=two workers::$(tail -1 a.txt) || $(tail -1 b.txt)"
+          (node bench.mjs short a > a.txt 2>&1 &) ; node bench.mjs short b > b.txt 2>&1 || true; sleep 8
+          echo "::notice title=two workers::$(head -c 450 a.txt | tr "\n" " ") || $(head -c 450 b.txt | tr "\n" " ")"
