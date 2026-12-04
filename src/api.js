@@ -95,7 +95,7 @@ export async function handle(req, env, user) {
       db.prepare('SELECT chapter_idx, data FROM flows WHERE book_id = ?').bind(id),
       db.prepare('SELECT qkey, status, data FROM reviews WHERE book_id = ?').bind(id),
     ]);
-    return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, art: art.results.map(a => a.chapter_idx), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
+    return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, cloudVoice: book.cloud_voice, art: art.results.map(a => a.chapter_idx), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
       notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
       lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
       flows: Object.fromEntries(flows.results.map(f => [f.chapter_idx, JSON.parse(f.data)])),
@@ -106,6 +106,14 @@ export async function handle(req, env, user) {
   // A change made on a device that has not seen the latest chapters
   const stale = b => (b.rev || 0) !== book.revision;
   const changed = () => json({ error: 'The chapters changed. Open the book again.' }, 400);
+  // The free cloud helper makes the rest of this book's audio in one voice
+  if (sub === 'cloud-audio' && m === 'PUT') {
+    if (!manager) return json({ error: 'Only the uploader or an admin can change this' }, 403);
+    const { voice } = await req.json().catch(() => ({}));
+    if (voice !== null && !/^[a-z]{2}_[a-z]{3,12}$/.test(voice || '')) return json({ error: 'Bad voice' }, 400);
+    await db.prepare('UPDATE books SET cloud_voice = ? WHERE id = ?').bind(voice, id).run();
+    return json({ ok: true });
+  }
   if (!sub && m === 'PATCH') {
     const b = await req.json().catch(() => ({}));
     if (!manager) return json({ error: 'Only the uploader or an admin can change the type' }, 403);

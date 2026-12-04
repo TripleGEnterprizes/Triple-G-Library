@@ -804,6 +804,21 @@ function stopAudio() {
   if (audioUrl) URL.revokeObjectURL(audioUrl);
   audioUrl = null;
 }
+function drawCloud() {
+  const show = !!clerk && !!current.canDelete;
+  $('#cloudpick').hidden = $('#cloudnote').hidden = !show;
+  if (!show) return;
+  const on = !!current.cloudVoice, ready = current.chapters.filter(c => c.audio).length, name = VOICES.find(v => v[0] === current.cloudVoice)?.[1] || current.cloudVoice;
+  $('#cloudon').checked = on;
+  $('#cloudnote').textContent = on
+    ? `The cloud helper is making this book's audio in ${name}. ${ready} of ${current.chapters.length} chapters are ready. It starts within about 20 minutes and keeps going with all your devices off. Reopen the book to see new chapters.`
+    : 'Uses the voice picked above for the whole book, with no character voices. It starts within about 20 minutes and keeps going with all your devices off.';
+}
+$('#cloudon').onchange = run(async () => {
+  const want = $('#cloudon').checked ? $('#voice').value : null;
+  try { await api(`books/${current.id}/cloud-audio`, { method: 'PUT', body: { voice: want } }); current.cloudVoice = want; }
+  finally { drawCloud(); }
+});
 function drawListen() {
   const has = !!current.chapters[chapterIdx]?.audio;
   $('#loadaudio').hidden = !has || !!audioUrl;
@@ -811,7 +826,7 @@ function drawListen() {
   $('#make').hidden = !clerk || current.chapters.every(c => c.audio);
   $('#makeone').hidden = has;
   $('#delaudio').hidden = !has || !current.canDelete || !clerk;
-  drawFollow(); drawMaking();
+  drawFollow(); drawMaking(); drawCloud();
   $('#listennote').textContent = has ? '' : clerk ? 'No audio for this chapter yet.' : 'This chapter has no downloaded audio.';
 }
 async function playAudio() {

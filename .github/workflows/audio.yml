@@ -1,0 +1,40 @@
+# Makes audio for books switched to "cloud helper" in the app. Free: this repository is public.
+# Needs one repository secret, RUNNER_TOKEN (see docs/cloud-audio.md). Without it nothing runs.
+name: audio
+on:
+  schedule: [{ cron: '*/20 * * * *' }]
+  workflow_dispatch:
+concurrency: { group: audio, cancel-in-progress: false }
+env:
+  API_URL: https://triple-g-library.tgaitor1242.workers.dev
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: { workers: '${{ steps.q.outputs.workers }}' }
+    steps:
+      - id: q
+        env: { RUNNER_TOKEN: '${{ secrets.RUNNER_TOKEN }}' }
+        run: |
+          set +e
+          if [ -z "$RUNNER_TOKEN" ]; then echo 'workers=[]' >> "$GITHUB_OUTPUT"; echo 'No RUNNER_TOKEN secret yet.'; exit 0; fi
+          N=$(curl -sS --max-time 30 -H "authorization: Bearer $RUNNER_TOKEN" "$API_URL/api/runner/queue" | jq -r '.waiting // 0')
+          case "$N" in ''|*[!0-9]*) N=0;; esac
+          [ "$N" -gt 8 ] && N=8
+          echo "workers=$(seq 1 "$N" | jq -cs '.')" >> "$GITHUB_OUTPUT"
+          echo "$N chapters waiting"
+  make:
+    needs: check
+    if: needs.check.outputs.workers != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix: { worker: '${{ fromJSON(needs.check.outputs.workers) }}' }
+    env: { ONNXRUNTIME_NODE_INSTALL_CUDA: skip, RUNNER_TOKEN: '${{ secrets.RUNNER_TOKEN }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --prefix runner --no-audit --no-fund
+      - run: node runner/run.mjs
