@@ -9,7 +9,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: |
-          npm init -y >/dev/null; npm i kokoro-js > inst.txt 2>&1; C=$?
+          set +e; npm init -y >/dev/null; npm i kokoro-js > inst.txt 2>&1; C=$?
           echo "::notice title=install::exit $C $(tail -c 600 inst.txt | tr -cd 'A-Za-z0-9 ._:/@-')"
           ls node_modules 2>&1 | head -3 | tr '\n' ' ' || true
           exit 0
