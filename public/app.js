@@ -1119,9 +1119,17 @@ async function create(bookId, title, list, voice = $('#voice').value) {
   return outcome;
 }
 $('#jobstop').onclick = () => { if (making) making.abort(); else $('#job').hidden = true; };
-async function make(list) { if (await create(current.id, current.title, list) === 'done') runQueue(); }
+// A run over the whole book is kept in the waiting list while it works, so a refresh carries on where it stopped
+async function make(list, whole = false) {
+  if (making || previewing) return;
+  const { id, title } = current, voice = $('#voice').value;
+  if (whole) pref(queueKey(), JSON.stringify([...queued().filter(j => j.id !== id), { id, voice }]));
+  const outcome = await create(id, title, list, voice);
+  if (whole && outcome && outcome !== 'failed') unqueue(id);
+  if (outcome === 'done') runQueue();
+}
 $('#makeone').onclick = run(() => make([current.chapters[chapterIdx]]));
-$('#makeall').onclick = run(() => make(current.chapters.filter(c => c.idx >= chapterIdx && !c.audio).concat(current.chapters.filter(c => c.idx < chapterIdx && !c.audio))));
+$('#makeall').onclick = run(() => make(current.chapters.filter(c => c.idx >= chapterIdx && !c.audio).concat(current.chapters.filter(c => c.idx < chapterIdx && !c.audio)), true));
 
 // ---- Offline copies ----
 async function drawDownload() {
