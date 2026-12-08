@@ -15,6 +15,7 @@ import { openPages, warmViewer, viewerSaved } from './pages.js';
 import { pageStarts, pageAt } from './follow.js';
 import { percent, teachable } from './percent.js';
 import { find } from './search.js';
+import { readAloud, pickVoice, supported as canSpeak } from './readaloud.js';
 
 const $ = s => document.querySelector(s);
 const say = t => { $('#msg').textContent = t; };
@@ -295,7 +296,7 @@ $('#review').onsubmit = async ev => {
 };
 
 // ---- Reader and progress ----
-let chapterBody = '', current, chapterIdx = 0, timer, ready = false, audioUrl, heardElsewhere;
+let chapterBody = '', current, chapterIdx = 0, timer, ready = false, audioUrl, heardElsewhere, aloud;
 const player = $('#audio');
 const sidePref = () => pref('sidenotes') === 'end';
 const path = (what, i = chapterIdx) => `books/${current.id}/${what}${['progress', 'listening'].includes(what) ? '' : '/' + i}`;
@@ -358,7 +359,7 @@ async function loadChapter(i, position = 0, peek = false) {
   if (chapterIdx !== i || current.id !== id) return;
   $('#sidetext').textContent = side || '';
   $('#sidemode').value = sidePref() ? 'end' : 'off';
-  chapterBody = text; drawCast();
+  chapterBody = text; drawCast(); aloud?.load(listenKey().replace(/^listen:/, 'aloud:'), text); drawAloud();
   $('#text').textContent = text; $('#next').hidden = i >= current.chapters.length - 1;
   $('#note').value = current.notes[i] || ''; $('#notestate').textContent = '';
   drawModule(); drawOverall(); drawLesson(); drawTest(); drawFlow(); drawListen(); drawMode(); drawArt().catch(e => { $('#artnote').textContent = e.message; });
@@ -800,6 +801,7 @@ $('#newtype').onchange = run(async () => {
 
 // ---- Listening ----
 function stopAudio() {
+  aloud?.stop();
   player.pause(); player.removeAttribute('src'); player.load();
   if (audioUrl) URL.revokeObjectURL(audioUrl);
   audioUrl = null;
@@ -851,6 +853,40 @@ async function playAudio() {
   } finally { $('#loadaudio').disabled = false; }
 }
 $('#loadaudio').onclick = run(playAudio);
+// ---- Read aloud now: the device's own voice, nothing saved ----
+const speaks = canSpeak(window);
+if (speaks) aloud = readAloud({
+  synth: speechSynthesis, Utterance: SpeechSynthesisUtterance,
+  store: { get: k => pref(k), set: (k, v) => pref(k, v), remove: k => pref(k, null) },
+  onchange: ({ error }) => { drawAloud(); if (error) $('#aloudnote').textContent = 'The device voice stopped. Tap Read aloud now to try again.'; },
+});
+function drawAloud() {
+  $('#aloud').hidden = !speaks || !chapterBody.trim();
+  if (!aloud || $('#aloud').hidden) return;
+  const { state, index, total } = aloud;
+  $('#aloudplay').textContent = state === 'playing' ? 'Pause' : state === 'paused' || index ? 'Resume reading aloud' : 'Read aloud now (device voice)';
+  $('#aloudplay').classList.toggle('primary', state === 'playing');
+  $('#aloudstop').hidden = state === 'stopped';
+  $('#aloudtop').hidden = !index;
+  $('#aloudnote').textContent = state === 'stopped' && !index ? '' : `${state === 'playing' ? 'Reading' : 'Stopped at'} part ${index + 1} of ${total}.`;
+  $('#aloudwarn').hidden = pickVoice(speechSynthesis.getVoices()).local;
+}
+if (speaks) {
+  speechSynthesis.addEventListener?.('voiceschanged', () => drawAloud());
+  $('#aloudspeed').value = pref('aloudspeed') || '1';
+  $('#aloudspeed').onchange = () => { pref('aloudspeed', $('#aloudspeed').value); aloud.setRate($('#aloudspeed').value); };
+  aloud.setRate($('#aloudspeed').value);
+  $('#aloudplay').onclick = () => { // starts only from a tap; saved audio and the device voice never play together
+    if (aloud.state === 'playing') return aloud.pause();
+    setPeek(false); player.pause();
+    aloud.setVoice(pickVoice(speechSynthesis.getVoices()).voice);
+    aloud.play();
+  };
+  $('#aloudstop').onclick = () => aloud.stop();
+  $('#aloudtop').onclick = () => aloud.restart();
+  player.addEventListener('play', () => aloud.stop());
+  addEventListener('pagehide', () => aloud.stop());
+}
 let lastSaved = 0;
 function saveListen() {
   if (!audioUrl || !player.duration) return;

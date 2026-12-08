@@ -76,6 +76,13 @@
         <div id="player" hidden><audio id="audio" controls preload="metadata"></audio>
           <label>Speed <select id="speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label></div>
         <button type="button" class="btn" id="autoplay" aria-pressed="false">Autoplay chapters: off</button>
+        <div id="aloud" hidden>
+          <div class="actions"><button type="button" class="btn" id="aloudplay">Read aloud now (device voice)</button><button type="button" class="btn link" id="aloudstop" hidden>Stop</button><button type="button" class="btn link" id="aloudtop" hidden>Start from the top</button>
+            <label>Speed <select id="aloudspeed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label></div>
+          <p class="note" id="aloudnote" role="status"></p>
+          <p class="note" id="aloudwarn" hidden>This voice may send the text to your browser's maker.</p>
+          <p class="note">Device voice: your phone or computer reads this chapter straight away. It is not the Kokoro voice and nothing is saved. It may stop when the screen locks.</p>
+        </div>
         <details id="make"><summary>Create audio</summary>
           <p class="note">Your device makes the audio. The first time downloads the voice (about 90 MB). Long books take hours, so a computer works best. Everyone can listen once a chapter is saved.</p>
           <label>Voice <select id="voice"></select></label>

@@ -22,6 +22,8 @@ Text in the page margins is kept apart as side notes. Chapters come from the Con
 ## Audio
 The reader's own device makes the audio with the Kokoro voice (about 90 MB on first use), one chapter at a time,
 and saves each finished chapter as an MP3 (95 MB limit) that everyone can play. Stopped work resumes.
+"Read aloud now" (`public/readaloud.js`) uses the device's own voice instead: it starts at once, saves nothing but the
+place on that device, prefers English voices that stay on the device, and stops when saved audio plays or the chapter changes.
 
 ## Offline
 Install from the app, then use "Download for offline" on a book. Progress, notes and finished modules sync when
