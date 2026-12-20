@@ -12,6 +12,8 @@
   "vars": {
     "CLERK_PUBLISHABLE_KEY": "pk_test_dXNhYmxlLXNhdHlyLTIzNTcuY2xlcmsuYWNjb3VudHMuZGV2JA",
     "ADMIN_USER_IDS": "user_3MkXfTgr1olafbxTlZJU6fNk0B7",
-    "APP_ORIGIN": ""
+    "APP_ORIGIN": "",
+    "LIFE_LINK_URL": "https://szbdzxangostruavccbm.supabase.co/functions/v1/checkins",
+    "LIFE_LINK_USER": "user_3MkXfTgr1olafbxTlZJU6fNk0B7"
   }
 }
