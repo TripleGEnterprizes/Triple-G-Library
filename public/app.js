@@ -895,6 +895,27 @@ function saveListen() {
   current.listening = { chapter_idx: chapterIdx, position, updated_at: at };
   change(path('listening'), 'PUT', { chapter: chapterIdx, position, at }); remember(position); keepState();
 }
+// Time actually spent listening, for the owner-only Life link (the server ignores everyone else).
+// Sent when you pause, finish a chapter or leave, once a minute or more has built up.
+let heardMs = 0, heardTick = 0;
+const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function flushHeard() {
+  heardTick = 0;
+  if (!current || heardMs < 60000) return;
+  const minutes = Math.min(600, Math.round(heardMs / 60000)); heardMs = 0;
+  const p = path('reading-log'), waiting = outbox.pending()[p];
+  // A log still waiting for this chapter keeps its minutes; the newest one is the one that is sent
+  const body = waiting && waiting.method === 'POST' && waiting.body.date === localDay() ? { ...waiting.body, minutes: waiting.body.minutes + minutes } : { minutes, date: localDay(), at: Date.now() };
+  outbox.add(p, 'POST', { ...body, rev: current.revision || 0 }); later();
+}
+player.addEventListener('timeupdate', () => {
+  if (player.paused) return;
+  const now = Date.now();
+  if (heardTick && now - heardTick < 2500) heardMs += now - heardTick;
+  heardTick = now;
+});
+for (const event of ['pause', 'ended', 'seeking']) player.addEventListener(event, () => { if (event === 'seeking') heardTick = 0; else flushHeard(); });
+addEventListener('pagehide', flushHeard);
 player.ontimeupdate = () => { if (!player.paused && Date.now() - lastSaved > 5000) { lastSaved = Date.now(); saveListen(); } };
 player.onpause = () => { if (!player.ended) saveListen(); };
 let autoplay = pref('autoplay') === 'on';

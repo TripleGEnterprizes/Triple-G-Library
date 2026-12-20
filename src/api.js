@@ -5,6 +5,7 @@ import { drawScene } from './art.js';
 import { receive } from './upload.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
+import { lifeEvent, sendToLife } from './lifelink.js';
 import { notInBook, tidyQuestion } from '../public/review.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300, MAX_SCAN = 20_000_000;
@@ -442,6 +443,14 @@ export async function handle(req, env, user) {
     await db.prepare(`INSERT INTO listening (user_id, book_id, chapter_idx, position, updated_at) VALUES (?,?,?,?,?)
       ON CONFLICT(user_id, book_id) DO UPDATE SET chapter_idx = excluded.chapter_idx, position = excluded.position, updated_at = excluded.updated_at
       WHERE excluded.updated_at >= listening.updated_at`).bind(user, id, b.chapter, b.position, Math.min(b.at, Date.now())).run();
+    return json({ ok: true });
+  }
+
+  // Owner-only: a finished listen ticks the Reading (or Bible) habit in Triple G Life. Inert for everyone else.
+  if (sub === 'reading-log' && m === 'POST') {
+    const b = await req.json().catch(() => ({}));
+    const sent = await sendToLife(env, user, lifeEvent(book, Number(n), b));
+    if (sent === 'retry') return json({ error: 'Life did not answer. Trying again later.' }, 502);
     return json({ ok: true });
   }
 
