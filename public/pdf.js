@@ -30,13 +30,19 @@ export async function readPdf(file, onProgress) {
     pages.push(lines);
     onProgress(i / doc.numPages);
   }
-  let outline = [];
-  for (const o of (await doc.getOutline()) || []) {
+  let outline = [], deep = [];
+  const page = async o => {
     try {
       const dest = typeof o.dest === 'string' ? await doc.getDestination(o.dest) : o.dest;
-      if (dest) outline.push({ title: o.title, page: await doc.getPageIndex(dest[0]) });
-    } catch { /* broken bookmark */ }
-  }
+      return dest ? await doc.getPageIndex(dest[0]) : -1;
+    } catch { return -1; /* broken bookmark */ }
+  };
+  // Top-level bookmarks are the chapters of an ordinary book. The innermost ones (a Bible's "Genesis 1")
+  // are kept apart, for a book made of books.
+  const leaves = async list => { for (const o of list) { if (o.items?.length) await leaves(o.items); else { const p = await page(o); if (p >= 0) deep.push({ title: o.title, page: p }); } } };
+  const top = (await doc.getOutline()) || [];
+  for (const o of top) { const p = await page(o); if (p >= 0) outline.push({ title: o.title, page: p }); }
+  await leaves(top);
   const meta = await doc.getMetadata().catch(() => ({}));
-  return { doc, close: () => task.destroy(), pages, hash, outline, title: meta.info?.Title, author: meta.info?.Author };
+  return { doc, close: () => task.destroy(), pages, hash, outline, deep, title: meta.info?.Title, author: meta.info?.Author };
 }
