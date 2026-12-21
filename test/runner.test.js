@@ -54,6 +54,27 @@ test('the cloud helper claims, reads and uploads only what it was given', async 
     assert.equal((await call('claim', 'POST', {}, T + 12 * 60_000)).chapters[0].idx, 1);
     assert.equal((await call(`chapter/${id}/1/release`, 'POST', null, T + 12 * 60_000)).status, 200);
     assert.equal((await call('queue', 'GET', null, T + 12 * 60_000)).waiting, 1);
+    // Videos: only once the chapter has audio and all of its pictures
+    const W = T + 20 * 60_000;
+    assert.equal((await call('queue', 'GET', null, W)).videos, 0);
+    await env.FILES.put('pic0.jpg', new Uint8Array([9, 9])); await env.FILES.put('pic1.jpg', new Uint8Array([8, 8]));
+    await env.DB.batch([['0', 0, 'pic0.jpg'], ['1', 500, null]].map(([n, start, key]) => env.DB.prepare('INSERT INTO scenes (book_id, chapter_idx, n, start_char, file_key, created_by) VALUES (?,?,?,?,?,?)').bind(id, 0, Number(n), start, key, 'u1')));
+    assert.equal((await call('queue', 'GET', null, W)).videos, 0); // one picture is still missing
+    await env.DB.prepare('UPDATE scenes SET file_key = ? WHERE n = 1').bind('pic1.jpg').run();
+    assert.equal((await call('queue', 'GET', null, W)).videos, 1);
+    assert.deepEqual((await call('claim-video', 'POST', {}, W)).chapter, { book: id, idx: 0, title: 'C0' });
+    assert.equal((await call('claim-video', 'POST', {}, W + 1000)).chapter, null);
+    assert.deepEqual((await call(`video/${id}/0/info`, 'GET', null, W + 1000)).scenes, [{ n: 0, start: 0 }, { n: 1, start: 500 }]);
+    assert.equal((await call(`video/${id}/1/info`, 'GET', null, W + 1000)).status, 409); // chapter 1 was never claimed
+    const pic = await runner(new Request('http://x/api/runner/x'), env, `video/${id}/0/scene/1`, W + 1000);
+    assert.equal(pic.status, 200); assert.deepEqual([...new Uint8Array(await pic.arrayBuffer())], [8, 8]);
+    assert.equal((await call(`video/${id}/0/video`, 'PUT', mp3, W + 1000, { 'content-type': 'audio/mpeg', 'content-length': '4' })).status, 413);
+    assert.equal((await call(`video/${id}/0/video`, 'PUT', mp3, W + 1000, { 'content-type': 'video/mp4', 'content-length': '4' })).status, 200);
+    assert.equal((await call('queue', 'GET', null, W + 1000)).videos, 0);
+    assert.equal((await api('u1', 'GET', `books/${id}`)).chapters[0].video, 1);
+    // Changing the audio or removing the pictures removes the video, so the helper makes a new one
+    await api('u1', 'DELETE', `books/${id}/chapters/0/audio`);
+    assert.equal((await api('u1', 'GET', `books/${id}`)).chapters[0].video, 0);
     // Switching the helper off stops the queue
     await api('u1', 'PUT', `books/${id}/cloud-audio`, { voice: null });
     assert.equal((await call('queue', 'GET', null, T + 12 * 60_000)).waiting, 0);

@@ -28,6 +28,12 @@ async function saveText(files, key, b) {
 const dropLesson = (db, id, idx) => db.batch([db.prepare('DELETE FROM lessons WHERE book_id = ? AND chapter_idx = ?').bind(id, idx),
   db.prepare('DELETE FROM scores WHERE book_id = ? AND quiz = ?').bind(id, String(idx))]);
 /** Counts the cost before calling the AI, so the daily budget cannot be passed. */
+/** Forgets a chapter's video, because the audio or the pictures it was made from have changed. */
+const dropVideo = async (env, db, id, idx) => {
+  const row = await db.prepare('SELECT video_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+  if (row?.video_key) await env.FILES.delete(row.video_key);
+  await db.prepare('UPDATE chapters SET video_key = NULL, video_claimed_at = NULL WHERE book_id = ? AND idx = ?').bind(id, idx).run();
+};
 const spend = (db, cost) => db.prepare(`INSERT INTO ai_use (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + excluded.count WHERE count + excluded.count <= ${DAILY_UNITS} RETURNING count`)
   .bind(new Date().toISOString().slice(0, 10), cost).first();
 
@@ -85,7 +91,7 @@ export async function handle(req, env, user) {
 
   if (!sub && m === 'GET') {
     const [ch, pr, notes, done, lessons, scores, heard, art, flows, reviews, scenes] = await db.batch([
-      db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
+      db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio, video_key IS NOT NULL AS video FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx FROM done WHERE book_id = ? AND user_id = ?').bind(id, user),
@@ -187,6 +193,13 @@ export async function handle(req, env, user) {
     if (!int(idx) || idx >= MAX_CHAPTERS) return json({ error: 'Bad chapter' }, 400);
     const key = `books/${id}/ch${idx}.txt`;
     const saved = () => db.prepare('SELECT text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+    // A chapter video is shared too; the cloud helper makes it from the audio and the pictures
+    if (part === 'video' && m === 'GET') {
+      const row = await db.prepare('SELECT video_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+      const o = row?.video_key && await env.FILES.get(row.video_key);
+      if (!o) return json({ error: 'No video yet' }, 404);
+      return new Response(o.body, { headers: { 'content-type': 'video/mp4', 'cache-control': 'private, no-store' } });
+    }
     // Audio is shared: the first person to make it saves it for everyone
     if (part === 'audio') {
       const row = await db.prepare('SELECT audio_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
@@ -206,12 +219,14 @@ export async function handle(req, env, user) {
         const mp3 = got.key;
         await db.prepare("UPDATE chapters SET audio_key = ?, audio_status = 'ready' WHERE book_id = ? AND idx = ?").bind(mp3, id, idx).run();
         if (row.audio_key) await env.FILES.delete(row.audio_key);
+        await dropVideo(env, db, id, idx);
         return json({ ok: true });
       }
       if (m === 'DELETE') {
         if (!manager) return json({ error: 'Only the uploader or an admin can delete audio' }, 403);
         if (row.audio_key) await env.FILES.delete(row.audio_key);
         await db.prepare("UPDATE chapters SET audio_key = NULL, audio_status = 'none' WHERE book_id = ? AND idx = ?").bind(id, idx).run();
+        await dropVideo(env, db, id, idx);
         return json({ ok: true });
       }
       return json({ error: 'Not found' }, 404);
@@ -412,6 +427,7 @@ export async function handle(req, env, user) {
       if (!manager) return json({ error: 'Only the uploader or an admin can remove pictures' }, 403);
       for (const r of await rows()) if (r.file_key) await env.FILES.delete(r.file_key);
       await db.prepare('DELETE FROM scenes WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).run();
+      await dropVideo(env, db, id, idx);
       return json({ ok: true });
     }
     if (m === 'POST') {

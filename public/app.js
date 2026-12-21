@@ -755,7 +755,32 @@ for (const event of ['timeupdate', 'seeked', 'play']) player.addEventListener(ev
 
 // ---- Story pictures: a slideshow that changes with the audio ----
 let artUrl, slides = null; // slides: { key, starts, urls } while a chapter has pictures
-const clearShow = () => { slides = null; if (artUrl) { artUrl.forEach(u => URL.revokeObjectURL(u)); artUrl = null; } };
+let videoBlob = null;
+const clearVideo = () => { const v = $('#chaptervideo'); v.pause(); v.removeAttribute('src'); v.load(); v.hidden = true; videoBlob = null; };
+async function loadVideo() {
+  const book = current, i = chapterIdx;
+  videoBlob ||= await api(`books/${book.id}/chapters/${i}/video`, { blob: true });
+  if (current !== book || chapterIdx !== i) return null;
+  return videoBlob;
+}
+$('#watch').onclick = async () => {
+  const book = current, i = chapterIdx; $('#watch').disabled = true; noteArt('Loading the video…');
+  try {
+    const blob = await loadVideo(); if (!blob) return;
+    stopAudio(); $('#artimage').hidden = true;
+    const v = $('#chaptervideo'); v.src = URL.createObjectURL(blob); v.hidden = false; v.play().catch(() => {});
+    noteArt('AI pictures timed to the audio. They are decoration and may not match the story.');
+  } catch (e) { noteArt(e.message); } finally { $('#watch').disabled = false; }
+};
+$('#savevideo').onclick = async () => {
+  const book = current, i = chapterIdx;
+  try {
+    const blob = await loadVideo(); if (!blob) return;
+    const a = el('a', { href: URL.createObjectURL(blob), download: `${book.title} - ${book.chapters[i].title}.mp4`.replace(/[\\/:*?"<>|]+/g, ' ') });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { noteArt(e.message); }
+};
+const clearShow = () => { slides = null; clearVideo(); if (artUrl) { artUrl.forEach(u => URL.revokeObjectURL(u)); artUrl = null; } };
 const noteArt = text => { $('#artnote').textContent = text; };
 async function drawArt() {
   const book = current, i = chapterIdx, here = () => current === book && chapterIdx === i;
@@ -769,6 +794,8 @@ async function drawArt() {
   $('#delart').hidden = !(pictures || old) || !clerk || !book.canDelete;
   $('#art').hidden = !story || !pictures && !old && !clerk;
   noteArt('');
+  const complete = info && info.total > 0 && info.ready === info.total, video = book.chapters[i].video;
+  $('#watch').hidden = $('#savevideo').hidden = !video; $('#watch').disabled = false;
   if (!story || !pictures && !old) return;
   noteArt('Loading pictures…');
   if (pictures) {
@@ -780,7 +807,7 @@ async function drawArt() {
       urls.push(URL.createObjectURL(blob));
     }
     artUrl = urls; slides = { key: `${book.id}:${i}`, chars: list.chars || book.chapters[i].char_count, starts: ready.map(s => s.start), urls, at: -1 };
-    noteArt(`AI pictures, ${ready.length} for this chapter. They change as the chapter is read, are decoration, and may not match the story.`);
+    noteArt(video ? `AI pictures, ${ready.length} for this chapter. This chapter also has a video.` : complete && book.chapters[i].audio ? 'The pictures are drawn. The cloud helper is making the video and it appears here in a few minutes.' : `AI pictures, ${ready.length} for this chapter. They change as the chapter is read, are decoration, and may not match the story.`);
     followPicture(true);
     return;
   }
@@ -791,7 +818,7 @@ async function drawArt() {
 }
 /** Shows the picture for the part of the chapter being read, worked out from how far the audio has played. */
 function followPicture(first) {
-  if (!slides || slides.key !== `${current.id}:${chapterIdx}`) return;
+  if (!slides || slides.key !== `${current.id}:${chapterIdx}` || !$('#chaptervideo').hidden) return;
   const share = audioUrl && player.duration ? player.currentTime / player.duration : 0, at = share * slides.chars;
   let k = 0;
   while (k + 1 < slides.starts.length && slides.starts[k + 1] <= at) k++;

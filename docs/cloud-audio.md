@@ -13,3 +13,8 @@ One-time setup
 2. Name: `RUNNER_TOKEN`. Value: the token (kept out of this repository).
 
 To stop it, delete the secret or delete the row in `runner_tokens`. To make a new token, add a new fingerprint row and replace the secret.
+
+Chapter videos
+- Once a story chapter has audio and all of its pictures, the same workflow makes a video: `runner/video.mjs` asks for a chapter (`claim-video`), downloads its audio and pictures, and uses ffmpeg to show each picture for its share of the audio (720 x 720, about the size of the audio). It uploads the MP4 to the app.
+- A video is thrown away when the chapter's audio is replaced or removed, or its pictures are removed, so the helper makes a new one.
+- The queue endpoint reports `videos` as well as `waiting`. No extra setup is needed.

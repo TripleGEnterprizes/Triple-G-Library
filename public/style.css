@@ -94,6 +94,7 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 #art { margin-inline: 0; }
 #artimage { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto 8px; border-radius: 10px; transition: opacity .35s; }
 #artimage.swap { opacity: 0; }
+#chaptervideo { display: block; width: 100%; max-width: 520px; aspect-ratio: 1; margin: 0 auto 8px; border-radius: 10px; background: #000; }
 @media (prefers-reduced-motion: reduce) { #artimage { transition: none; } }
 #manage { margin-top: 16px; }
 #manage label { margin-top: 10px; }
