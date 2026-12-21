@@ -4,7 +4,7 @@ const NOW = Date.parse('2026-12-20T18:00:00Z'), book = { id: 'abcdef1234567890',
 const log = { minutes: 22.4, date: '2026-12-20', at: NOW - 1000 };
 test('a Bible names the chapter read, so one big Bible still shows which book', () => {
   const ev = lifeEvent({ ...book, title: 'Bible (KJV)' }, 1189, log, NOW, 'Revelation 22');
-  assert.equal(ev.title, 'Bible (KJV) - Revelation 22');
+  assert.equal(ev.title, 'Bible (KJV)'); assert.equal(ev.label, 'Revelation 22'); assert.match(ev.group, /^lib-abcdef12-2026-12-20$/);
   assert.equal(ev.kind, 'bible');
 });
 test('a Bible is told apart by its title; everything else is Reading', () => {
@@ -15,7 +15,7 @@ test('a Bible is told apart by its title; everything else is Reading', () => {
 });
 test('the event holds only a reference number, book title, kind, date, minutes and one chapter', () => {
   const ev = lifeEvent(book, 3, log, NOW);
-  assert.deepEqual(ev, { sessionId: 'lib-abcdef12-3-' + log.at, title: 'The 48 Laws of Power', kind: 'reading', date: '2026-12-20', minutes: 22, chapters: 1 });
+  assert.deepEqual(ev, { sessionId: 'lib-abcdef12-3-' + log.at, title: 'The 48 Laws of Power', group: 'lib-abcdef12-2026-12-20', kind: 'reading', date: '2026-12-20', minutes: 22, chapters: 1 });
   assert.equal(lifeEvent({ ...book, title: 'Holy Bible' }, 0, log, NOW).kind, 'bible');
 });
 test('bad or old logs make no event', () => {

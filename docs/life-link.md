@@ -18,4 +18,4 @@ then redeploy the `checkins` function. In Life, name your habits "Reading" and "
 
 ## A whole Bible as one book
 
-A book whose chapters are named like "Genesis 1", "Exodus 4" (at least three different names) shows a Book picker above the Chapter picker, so a Bible is one book of books. Nothing extra is saved: the groups come from the chapter titles. Next chapter at the end of a book moves on to the next book. The Life log names the chapter, for example "Bible (KJV) - Romans 8". Limit: 1,600 chapters per book.
+A book whose chapters are named like "Genesis 1", "Exodus 4" (at least three different names) shows a Book picker above the Chapter picker, so a Bible is one book of books. Nothing extra is saved: the groups come from the chapter titles. Next chapter at the end of a book moves on to the next book. Life keeps one Reading entry per book per day: chapters read the same day add their minutes and become a range, for example "Bible (KJV) - Romans 8-11". Limit: 1,600 chapters per book.
