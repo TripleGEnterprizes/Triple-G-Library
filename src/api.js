@@ -5,10 +5,10 @@ import { drawScene, sceneCount, sceneStarts, lookOf, drawFrame } from './art.js'
 import { receive } from './upload.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
-import { lifeEvent, sendToLife } from './lifelink.js';
+import { lifeEvent, readingKind, sendToLife } from './lifelink.js';
 import { notInBook, tidyQuestion } from '../public/review.js';
 export const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 300, MAX_SCAN = 20_000_000;
+const MAX_PDF = 95 * 1024 * 1024, MAX_AUDIO = 95 * 1024 * 1024, MAX_TEXT = 2_000_000, MAX_CHAPTERS = 1600, MAX_SCAN = 20_000_000;
 // Large enough for notes joined together when chapters are rebuilt
 const MAX_NOTE = 100_000;
 const isAdmin = (env, u) => (env.ADMIN_USER_IDS || '').split(',').map(s => s.trim()).includes(u);
@@ -521,7 +521,9 @@ export async function handle(req, env, user) {
   // Owner-only: a finished listen ticks the Reading (or Bible) habit in Triple G Life. Inert for everyone else.
   if (sub === 'reading-log' && m === 'POST') {
     const b = await req.json().catch(() => ({}));
-    const sent = await sendToLife(env, user, lifeEvent(book, Number(n), b));
+    // A whole Bible is one book, so its log names the chapter read ("Bible - John 3"), not just the Bible
+    const ch = readingKind(book.title) === 'bible' && int(Number(n)) ? await db.prepare('SELECT title FROM chapters WHERE book_id = ? AND idx = ?').bind(id, Number(n)).first() : null;
+    const sent = await sendToLife(env, user, lifeEvent(book, Number(n), b, Date.now(), ch?.title));
     if (sent === 'retry') return json({ error: 'Life did not answer. Trying again later.' }, 502);
     return json({ ok: true });
   }

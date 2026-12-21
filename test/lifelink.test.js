@@ -2,6 +2,11 @@ import test from 'node:test'; import assert from 'node:assert/strict';
 import { readingKind, lifeEvent, sendToLife } from '../src/lifelink.js';
 const NOW = Date.parse('2026-12-20T18:00:00Z'), book = { id: 'abcdef1234567890', title: 'The 48 Laws of Power' };
 const log = { minutes: 22.4, date: '2026-12-20', at: NOW - 1000 };
+test('a Bible names the chapter read, so one big Bible still shows which book', () => {
+  const ev = lifeEvent({ ...book, title: 'Bible (KJV)' }, 1189, log, NOW, 'Revelation 22');
+  assert.equal(ev.title, 'Bible (KJV) - Revelation 22');
+  assert.equal(ev.kind, 'bible');
+});
 test('a Bible is told apart by its title; everything else is Reading', () => {
   assert.equal(readingKind('Holy Bible (KJV)'), 'bible');
   assert.equal(readingKind('The Bible'), 'bible');
