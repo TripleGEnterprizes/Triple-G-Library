@@ -15,3 +15,7 @@ It does nothing until all three settings exist on the Worker, and it only ever s
 Make the key yourself (never paste it in chat): `openssl rand -base64 48`.
 In Life's Supabase project set `LIBRARY_LINK_KEY` (the same value) and `LIBRARY_LINK_HABIT_USER` (your Life user id),
 then redeploy the `checkins` function. In Life, name your habits "Reading" and "Bible reading" (see the Life repo notes).
+
+## A whole Bible as one book
+
+A book whose chapters are named like "Genesis 1", "Exodus 4" (at least three different names) shows a Book picker above the Chapter picker, so a Bible is one book of books. Nothing extra is saved: the groups come from the chapter titles. Next chapter at the end of a book moves on to the next book. The Life log names the chapter, for example "Bible (KJV) - Romans 8". Limit: 1,600 chapters per book.
