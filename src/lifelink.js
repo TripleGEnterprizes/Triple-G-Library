@@ -14,14 +14,14 @@ const isDate = d => {
 };
 
 /** The log a reader's device sends: { minutes, date, at, rev } for chapter `chapter`. Returns the event for Life, or null. */
-export function lifeEvent(book, chapter, b, now = Date.now()) {
+export function lifeEvent(book, chapter, b, now = Date.now(), chapterTitle = '') {
   if (!book || !Number.isInteger(chapter) || chapter < 0) return null;
   const minutes = Math.round(Number(b && b.minutes));
   if (!(minutes >= 1 && minutes <= 600) || !isDate(b.date) || !Number.isInteger(b.at) || b.at > now + 60000) return null;
   // A phone that was offline can catch up, but not for old days
   const day = Date.parse(b.date + 'T00:00:00Z');
   if (day < now - 3 * 86400000 - 86400000 || day > now + 2 * 86400000) return null;
-  return { sessionId: `lib-${String(book.id).slice(0, 8)}-${chapter}-${b.at}`, kind: readingKind(book.title), title: String(book.title || '').trim().slice(0, 200) || undefined, date: b.date, minutes, chapters: 1 };
+  return { sessionId: `lib-${String(book.id).slice(0, 8)}-${chapter}-${b.at}`, kind: readingKind(book.title), title: [book.title, chapterTitle].map(t => String(t || '').trim()).filter(Boolean).join(' - ').slice(0, 200) || undefined, date: b.date, minutes, chapters: 1 };
 }
 
 /** Sends one event to Life. Returns 'sent', 'skipped' (not set up, not the owner, or Life refused for good) or 'retry'. */
