@@ -17,8 +17,8 @@ export function partsOf(chapters) {
   if (named.filter(Boolean).length < Math.max(3, list.length * 0.8) || new Set(named.filter(Boolean)).size < 3) return null;
   const parts = [];
   list.forEach((c, i) => {
-    // Front matter or an unnumbered page joins the book next to it instead of standing alone
-    const name = named[i] || (parts.length ? parts.at(-1).name : named.find(Boolean));
+    // Pages before the first book are "Front matter"; an unnumbered page after a book (an index) stays with it
+    const name = named[i] || (parts.length ? parts.at(-1).name : 'Front matter');
     if (parts.length && parts.at(-1).name === name) parts.at(-1).idxs.push(c.idx);
     else parts.push({ name, idxs: [c.idx] });
   });

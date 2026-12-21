@@ -182,7 +182,7 @@ async function importFile(file) {
     }
     const pages = cleanPages(raw);
     if (!pages.flat().join('').trim()) return say('No readable text was found in this PDF.');
-    const { chapters, method } = detectChapters(pages, pdf.outline, all);
+    const { chapters, method } = detectChapters(pages, pdf.outline, all, pdf.deep);
     if (mine.signal.aborted) return;
     imported = { file, pages, side, all, hash: pdf.hash, scan: pdf.scan };
     const at = readContents(all);

@@ -1,4 +1,5 @@
 import { readContents, locateSections, flat } from './contents.js';
+import { partsOf, partOf } from './parts.js';
 // Pure functions: clean page text and split a book into chapters.
 const norm = s => s.replace(/\d+/g, '#').trim().toLowerCase();
 
@@ -24,11 +25,12 @@ const HEADING = /^(chapter|unit|module|lesson|part|law|rule|section|week)\s+(\d+
 
 /** outline: [{title, page}] (0-based pages). contentsPages: unfiltered lines, used to read the Contents page.
  *  Returns {method, chapters: [{title, start, end}]} with inclusive pages. */
-export function detectChapters(pages, outline = [], contentsPages = pages) {
-  const { sections, listed } = locateSections(contentsPages, readContents(contentsPages));
+export function detectChapters(pages, outline = [], contentsPages = pages, deep = []) {
+  const nested = bookOfBooks(deep, pages.length);
+  const { sections, listed } = nested ? { sections: [], listed: 0 } : locateSections(contentsPages, readContents(contentsPages));
   const usable = sections.length >= 3 && sections.filter(s => s.confirmed).length >= listed / 2;
-  let marks = usable ? sections : outline.filter(o => o.page >= 0 && o.page < pages.length).sort((a, b) => a.page - b.page);
-  let method = usable ? 'the Contents page' : 'bookmarks';
+  let marks = nested || (usable ? sections : outline.filter(o => o.page >= 0 && o.page < pages.length).sort((a, b) => a.page - b.page));
+  let method = nested ? 'bookmarks: books and chapters' : usable ? 'the Contents page' : 'bookmarks';
   if (marks.length < 2) {
     method = 'headings'; marks = []; const used = new Set();
     pages.forEach((lines, page) => {
@@ -49,6 +51,16 @@ export function detectChapters(pages, outline = [], contentsPages = pages) {
   });
   if (marked[0].start > 0 || marked[0].line) marked.unshift({ title: 'Front matter', start: 0 });
   return { method, chapters: spans(marked, pages.length) };
+}
+
+/** A book made of books (a Bible): the innermost bookmarks are all "Name N" under several names. Returns them as
+ *  chapter marks, plus a closing bookmark such as an index so the last chapter stops where it should. Else null. */
+export function bookOfBooks(deep = [], total = Infinity) {
+  const ok = deep.filter(o => o.page >= 0 && o.page < total).sort((a, b) => a.page - b.page);
+  const named = ok.filter(o => partOf(o.title));
+  if (named.length < 30 || !partsOf(named.map((o, idx) => ({ idx, title: o.title })))) return null;
+  const last = named.at(-1).page;
+  return [...named, ...ok.filter(o => o.page > last && !partOf(o.title)).slice(0, 1)];
 }
 
 /** Gives each chapter its end. rows: in order, {start, line?, headed?}. A chapter with a line starts partway

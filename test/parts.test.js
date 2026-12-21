@@ -12,9 +12,9 @@ test('a Bible groups by book, in order, and Psalms keeps its 150 chapters', () =
   assert.deepEqual(p.map(x => x.name), ['Genesis', 'Exodus', 'Psalms', 'Obadiah', 'Matthew']);
   assert.equal(p[2].idxs.length, 150); assert.deepEqual(p[3].idxs, [240]); assert.equal(p.flatMap(x => x.idxs).length, titles.length);
 });
-test('front matter joins the next book; ordinary books are not split', () => {
+test('front matter is its own book; ordinary books are not split', () => {
   const p = partsOf(ch(['Front matter', 'Genesis 1', 'Genesis 2', 'Exodus 1', 'Exodus 2', 'Leviticus 1', 'Leviticus 2', 'Numbers 1', 'Numbers 2']));
-  assert.equal(p[0].name, 'Genesis'); assert.deepEqual(p[0].idxs, [0, 1, 2]);
+  assert.equal(p[0].name, 'Front matter'); assert.deepEqual(p[0].idxs, [0]); assert.deepEqual(p[1].idxs, [1, 2]);
   assert.equal(partsOf(ch(Array.from({ length: 30 }, (_, i) => `Chapter ${i + 1}`))), null);
   assert.equal(partsOf(ch(['Intro', 'Basics', 'Genesis 1', 'Genesis 2'])), null);
   assert.equal(partsOf(ch([])), null);
