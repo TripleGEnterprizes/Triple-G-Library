@@ -1,5 +1,6 @@
 import { readPdf } from './pdf.js';
 import { cleanPages, detectChapters, chapterText, spans } from './chapters.js';
+import { partsOf } from './parts.js';
 import { courseQuestions } from './questions.js';
 import { notInBook, closest, sort } from './review.js';
 import { chip } from './stall.js';
@@ -332,6 +333,23 @@ function remember(heard) {
   current.progress = { chapter_idx: chapterIdx, position, updated_at: at };
   drawOverall(); later();
 }
+// A book made of books (a Bible): a Book picker chooses which, the Chapter picker lists only that book's chapters
+function fillPicker() {
+  const parts = current.parts = partsOf(current.chapters);
+  $('#part').hidden = !parts;
+  if (parts) $('#part').replaceChildren(...parts.map((p, n) => new Option(p.name, n)));
+  showPart(0);
+}
+function showPart(n) {
+  const idxs = current.parts ? current.parts[n].idxs : current.chapters.map(c => c.idx);
+  if (current.parts) $('#part').value = n;
+  $('#chapter').replaceChildren(...idxs.map(i => new Option(chapterName(current.chapters[i]), i)));
+}
+function pickChapter(i) {
+  const n = current.parts ? current.parts.findIndex(p => p.idxs.includes(i)) : 0;
+  if (current.parts && n >= 0 && Number($('#part').value) !== n) showPart(n);
+  $('#chapter').value = i;
+}
 const chapterName = c => `${current.done.includes(c.idx) ? '✓ ' : ''}${current.kind === 'course' ? `Module ${c.idx + 1}: ` : ''}${c.title}`;
 async function loadBook(id) {
   const book = await fresh(() => api('books/' + id), () => offline.book(user, id));
@@ -353,7 +371,7 @@ async function loadBook(id) {
 async function loadChapter(i, position = 0, peek = false) {
   saveNote(); settle(); closePages(); setPeek(peek); strayed = false;
   if (audioUrl && !player.ended) pref(listenKey(), `${player.currentTime},${Date.now()}`);
-  ready = false; stopAudio(); chapterIdx = i; $('#chapter').value = i; $('#text').textContent = 'Loading…';
+  ready = false; stopAudio(); chapterIdx = i; pickChapter(i); $('#text').textContent = 'Loading…';
   const id = current.id;
   const { text, side } = await fresh(() => api(`books/${id}/chapters/${i}`), () => offline.chapter(user, id, i));
   if (chapterIdx !== i || current.id !== id) return;
@@ -374,7 +392,7 @@ async function read(id) {
   $('#manage').hidden = !current.canDelete || !clerk; $('#manage').open = false; $('#newtype').value = current.kind;
   downloaded = new Set((await offline.books(user).catch(() => [])).map(b => b.id));
   $('#booktitle').textContent = current.title;
-  $('#chapter').replaceChildren(...current.chapters.map(c => new Option(chapterName(c), c.idx)));
+  fillPicker();
   show('reader'); drawDownload().catch(() => {});
   const waitingFor = what => { const b = outbox.pending()[`books/${id}/${what}`]?.body; return sameChapters(b, current) ? b : undefined; };
   const local = waitingFor('progress'), saved = current.progress;
@@ -410,7 +428,7 @@ function drawModule() {
   $('#modules').max = modules.length || 1; $('#modules').value = finished;
   $('#modulecount').textContent = `${finished} of ${modules.length} modules complete`;
   $('#donebtn').hidden = current.chapters[chapterIdx].title === 'Front matter';
-  [...$('#chapter').options].forEach((o, n) => { o.textContent = chapterName(current.chapters[n]); });
+  [...$('#chapter').options].forEach(o => { o.textContent = chapterName(current.chapters[Number(o.value)]); });
 }
 $('#donebtn').onclick = () => {
   const done = current.done.includes(chapterIdx);
@@ -1320,6 +1338,7 @@ $('#sidemode').onchange = () => {
   pref('sidenotes', on ? 'end' : 'off');
   $('#sidenotes').hidden = !on || !$('#sidetext').textContent;
 };
+$('#part').onchange = run(() => { showPart(Number($('#part').value)); return loadChapter(current.parts[Number($('#part').value)].idxs[0]); });
 $('#chapter').onchange = run(() => loadChapter(Number($('#chapter').value)));
 $('#next').onclick = run(() => loadChapter(chapterIdx + 1));
 $('#back').onclick = run(() => { saveNote(); if (audioUrl) saveListen(); else settle(true); settle(); closeAsk(); setPeek(false); keepState(); stopAudio(); ready = false; show('list'); return open(tab); });
