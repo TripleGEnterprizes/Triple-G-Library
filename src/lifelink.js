@@ -3,8 +3,8 @@
 //
 // Inert unless all three are set on the Worker: LIFE_LINK_URL (the Life check-ins function address),
 // LIFE_LINK_USER (the owner's Library user id) and LIFE_LINK_KEY (a Worker secret, never in code or chat).
-// Only the owner's own reading is ever sent, and only: reference number, kind, date, minutes, chapters.
-// No book titles, no text, no notes.
+// Only the owner's own reading is ever sent, and only: reference number, book title, kind, date, minutes,
+// chapters. No text, no notes.
 export const readingKind = title => (/\bbible\b/i.test(String(title || '')) ? 'bible' : 'reading');
 
 const isDate = d => {
@@ -21,7 +21,7 @@ export function lifeEvent(book, chapter, b, now = Date.now()) {
   // A phone that was offline can catch up, but not for old days
   const day = Date.parse(b.date + 'T00:00:00Z');
   if (day < now - 3 * 86400000 - 86400000 || day > now + 2 * 86400000) return null;
-  return { sessionId: `lib-${String(book.id).slice(0, 8)}-${chapter}-${b.at}`, kind: readingKind(book.title), date: b.date, minutes, chapters: 1 };
+  return { sessionId: `lib-${String(book.id).slice(0, 8)}-${chapter}-${b.at}`, kind: readingKind(book.title), title: String(book.title || '').trim().slice(0, 200) || undefined, date: b.date, minutes, chapters: 1 };
 }
 
 /** Sends one event to Life. Returns 'sent', 'skipped' (not set up, not the owner, or Life refused for good) or 'retry'. */
