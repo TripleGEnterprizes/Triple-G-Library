@@ -1,8 +1,8 @@
 # Owner-only link: Library reading -> Triple G Life
 
 What it does: when you pause, finish a chapter or leave after at least a minute of listening, the Library sends
-Life one small note: a reference number, "reading" or "bible", the day, the minutes and one chapter. Life ticks your
-Reading habit (and your Bible habit for a book with "Bible" in its title). No titles, text or notes are sent.
+Life one small note: a reference number, the book title, "reading" or "bible", the day, the minutes and one chapter. Life ticks your
+Reading habit (and your Bible habit for a book with "Bible" in its title). The title is kept on that day's Reading check-in, so each book you listen to is logged on its own (switch books and both show). No book text or notes are sent.
 
 It does nothing until all three settings exist on the Worker, and it only ever sends for your own user id:
 

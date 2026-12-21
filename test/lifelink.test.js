@@ -8,10 +8,9 @@ test('a Bible is told apart by its title; everything else is Reading', () => {
   assert.equal(readingKind('The 48 Laws of Power'), 'reading');
   assert.equal(readingKind('Bibliography of Birds'), 'reading');
 });
-test('the event holds only a reference number, kind, date, minutes and one chapter', () => {
+test('the event holds only a reference number, book title, kind, date, minutes and one chapter', () => {
   const ev = lifeEvent(book, 3, log, NOW);
-  assert.deepEqual(ev, { sessionId: 'lib-abcdef12-3-' + log.at, kind: 'reading', date: '2026-12-20', minutes: 22, chapters: 1 });
-  assert.ok(!JSON.stringify(ev).includes('Laws'));
+  assert.deepEqual(ev, { sessionId: 'lib-abcdef12-3-' + log.at, title: 'The 48 Laws of Power', kind: 'reading', date: '2026-12-20', minutes: 22, chapters: 1 });
   assert.equal(lifeEvent({ ...book, title: 'Holy Bible' }, 0, log, NOW).kind, 'bible');
 });
 test('bad or old logs make no event', () => {
