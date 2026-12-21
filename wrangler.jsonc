@@ -2,6 +2,7 @@
   "name": "triple-g-library",
   "main": "src/worker.js",
   "workers_dev": true,
+  "routes": [{ "pattern": "library.triplegenterprizes.com", "custom_domain": true }],
   "preview_urls": false,
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
