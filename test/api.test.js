@@ -126,6 +126,26 @@ test('upload, share, progress and delete', async () => {
     assert.equal(await (await handle(new Request(`http://x/api/books/${id}/art/0`), env, 'u2')).text(), 'JPG');
     assert.deepEqual((await call('u2', 'GET', `books/${id}`)).art, [0]);
 
+    // Slideshow: scenes are planned once, drawn one at a time, and shared
+    await env.DB.prepare('UPDATE ai_use SET count = 0').run();
+    const long = Array.from({ length: 400 }, (_, i) => `Line ${i} of a long story.`).join(' ');
+    await env.FILES.put(`books/${id}/long.txt`, long);
+    await env.DB.prepare('INSERT INTO chapters (book_id, idx, title, start_page, end_page, char_count, text_key) VALUES (?,?,?,?,?,?,?)').bind(id, 1, 'Two', 1, 1, long.length, `books/${id}/long.txt`).run();
+    await env.DB.prepare('UPDATE books SET chapter_count = 2 WHERE id = ?').bind(id).run();
+    assert.equal((await call('u2', 'POST', `books/${id}/scenes/5`)).status, 400);
+    const first = await call('u2', 'POST', `books/${id}/scenes/1`);
+    assert.equal(first.status, 201); assert.equal(first.drawn, 1); assert.ok(first.total >= 2); assert.equal(first.done, false);
+    let step = first; while (!step.done) step = await call('u2', 'POST', `books/${id}/scenes/1`);
+    assert.equal(step.drawn, step.total);
+    assert.equal((await call('u2', 'POST', `books/${id}/scenes/1`)).done, true);
+    const plan = await call('u2', 'GET', `books/${id}/scenes/1`);
+    assert.equal(plan.scenes.length, step.total); assert.equal(plan.scenes[0].start, 0); assert.ok(plan.scenes.every(r => r.ready));
+    assert.equal(await (await handle(new Request(`http://x/api/books/${id}/scenes/1/0`), env, 'u2')).text(), 'JPG');
+    assert.deepEqual((await call('u2', 'GET', `books/${id}`)).scenes[1], { total: step.total, ready: step.total });
+    assert.equal((await call('u2', 'DELETE', `books/${id}/scenes/1`)).status, 403);
+    assert.equal((await call('u1', 'DELETE', `books/${id}/scenes/1`)).status, 200);
+    assert.equal((await call('u2', 'GET', `books/${id}/scenes/1`)).scenes.length, 0);
+
     // Flowcharts: not for stories; saved with sources found in the chapter; shared
     await env.DB.prepare('UPDATE ai_use SET count = 0').run();
     assert.equal((await call('u2', 'POST', `books/${id}/flows/0`)).status, 400);

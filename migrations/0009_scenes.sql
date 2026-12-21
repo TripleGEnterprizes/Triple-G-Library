@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS scenes (book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, chapter_idx INTEGER NOT NULL, n INTEGER NOT NULL, start_char INTEGER NOT NULL, look TEXT, file_key TEXT, created_by TEXT NOT NULL, PRIMARY KEY (book_id, chapter_idx, n));

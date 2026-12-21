@@ -1,7 +1,7 @@
 import { writeLesson, sections, DAILY_UNITS, SECTION_COST, FLOW_COST, QUESTION_COST } from './lessons.js';
 import { drawFlow } from './flow.js';
 import { answer } from './ask.js';
-import { drawScene } from './art.js';
+import { drawScene, sceneCount, sceneStarts, lookOf, drawFrame } from './art.js';
 import { receive } from './upload.js';
 import { commit, draftKey, sideKey } from './rebuild.js';
 import { percent } from '../public/percent.js';
@@ -43,6 +43,7 @@ export async function handle(req, env, user) {
       `SELECT b.id, b.title, b.author, b.kind, b.story, b.chapter_count, b.revision,
        (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.audio_status = 'ready') AS audio_count,
        (SELECT COUNT(*) FROM art a WHERE a.book_id = b.id) AS art_count,
+       (SELECT COUNT(file_key) FROM scenes sc WHERE sc.book_id = b.id) AS scene_count,
        (SELECT COUNT(*) FROM flows f WHERE f.book_id = b.id) AS flow_count, b.owner_id = ?1 AS owned,
               s.user_id IS NOT NULL AS saved, p.chapter_idx, p.position
        FROM books b
@@ -83,7 +84,7 @@ export async function handle(req, env, user) {
   const uploading = book.owner_id === user && book.status === 'uploading';
 
   if (!sub && m === 'GET') {
-    const [ch, pr, notes, done, lessons, scores, heard, art, flows, reviews] = await db.batch([
+    const [ch, pr, notes, done, lessons, scores, heard, art, flows, reviews, scenes] = await db.batch([
       db.prepare("SELECT idx, title, start_page, end_page, char_count, audio_status = 'ready' AS audio FROM chapters WHERE book_id = ? ORDER BY idx").bind(id),
       db.prepare('SELECT chapter_idx, position, updated_at FROM progress WHERE book_id = ? AND user_id = ?').bind(id, user),
       db.prepare('SELECT chapter_idx, body FROM notes WHERE book_id = ? AND user_id = ?').bind(id, user),
@@ -94,8 +95,9 @@ export async function handle(req, env, user) {
       db.prepare('SELECT chapter_idx FROM art WHERE book_id = ?').bind(id),
       db.prepare('SELECT chapter_idx, data FROM flows WHERE book_id = ?').bind(id),
       db.prepare('SELECT qkey, status, data FROM reviews WHERE book_id = ?').bind(id),
+      db.prepare('SELECT chapter_idx, COUNT(*) AS total, COUNT(file_key) AS ready FROM scenes WHERE book_id = ? GROUP BY chapter_idx').bind(id),
     ]);
-    return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, cloudVoice: book.cloud_voice, art: art.results.map(a => a.chapter_idx), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
+    return json({ id, title: book.title, author: book.author, kind: kindOf(book), revision: book.revision, cloudVoice: book.cloud_voice, art: art.results.map(a => a.chapter_idx), scenes: Object.fromEntries(scenes.results.map(r => [r.chapter_idx, { total: r.total, ready: r.ready }])), canDelete: book.owner_id === user || isAdmin(env, user), chapters: ch.results, progress: pr.results[0] || null, listening: heard.results[0] || null,
       notes: Object.fromEntries(notes.results.map(n => [n.chapter_idx, n.body])), done: done.results.map(d => d.chapter_idx),
       lessons: Object.fromEntries(lessons.results.map(l => [l.chapter_idx, JSON.parse(l.data)])),
       flows: Object.fromEntries(flows.results.map(f => [f.chapter_idx, JSON.parse(f.data)])),
@@ -129,7 +131,7 @@ export async function handle(req, env, user) {
       if (list.objects.length) await env.FILES.delete(list.objects.map(o => o.key));
       cursor = list.truncated ? list.cursor : undefined;
     } while (cursor);
-    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art', 'flows', 'reviews'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
+    await db.batch(['chapters', 'shelf', 'progress', 'notes', 'done', 'lessons', 'scores', 'listening', 'art', 'scenes', 'flows', 'reviews'].map(t => db.prepare(`DELETE FROM ${t} WHERE book_id = ?`).bind(id))
       .concat(db.prepare('DELETE FROM books WHERE id = ?').bind(id)));
     return json({ ok: true });
   }
@@ -388,6 +390,60 @@ export async function handle(req, env, user) {
       await db.prepare('INSERT OR IGNORE INTO art (book_id, chapter_idx, file_key, created_by) VALUES (?,?,?,?)').bind(id, idx, fileKey, user).run();
       if ((await saved()).file_key !== fileKey) await env.FILES.delete(fileKey); // someone else drew it first
       return json({ ok: true }, 201);
+    }
+  }
+
+  // Slideshow pictures: several scenes for each chapter, shared like the other artwork
+  if (sub === 'scenes' && n !== undefined) {
+    const idx = Number(n);
+    if (!int(idx) || idx >= book.chapter_count) return json({ error: 'Bad chapter' }, 400);
+    const rows = async () => (await db.prepare('SELECT n, start_char, look, file_key FROM scenes WHERE book_id = ? AND chapter_idx = ? ORDER BY n').bind(id, idx).all()).results;
+    if (part !== undefined) {
+      const k = Number(part), row = m === 'GET' && int(k) ? (await rows()).find(r => r.n === k) : null;
+      const o = row?.file_key && await env.FILES.get(row.file_key);
+      if (!o) return json({ error: 'No picture yet' }, 404);
+      return new Response(o.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, no-store' } });
+    }
+    if (m === 'GET') {
+      const list = await rows(), chapter = await db.prepare('SELECT char_count FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+      return json({ chars: chapter?.char_count || 0, scenes: list.map(r => ({ n: r.n, start: r.start_char, ready: !!r.file_key })) });
+    }
+    if (m === 'DELETE') {
+      if (!manager) return json({ error: 'Only the uploader or an admin can remove pictures' }, 403);
+      for (const r of await rows()) if (r.file_key) await env.FILES.delete(r.file_key);
+      await db.prepare('DELETE FROM scenes WHERE book_id = ? AND chapter_idx = ?').bind(id, idx).run();
+      return json({ ok: true });
+    }
+    if (m === 'POST') {
+      if (book.status !== 'ready' || !book.story) return json({ error: 'Pictures are for stories' }, 400);
+      const chapter = await db.prepare('SELECT title, text_key FROM chapters WHERE book_id = ? AND idx = ?').bind(id, idx).first();
+      const file = chapter && await env.FILES.get(chapter.text_key);
+      if (!file) return json({ error: 'Not found' }, 404);
+      const text = await file.text();
+      let list = await rows();
+      if (!list.length) {
+        if (!await spend(db, QUESTION_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
+        let look = '';
+        try { look = await lookOf(env.AI, chapter.title, text); } catch (e) { console.error(e); }
+        await db.batch(sceneStarts(text, sceneCount(text.length)).map((at, k) =>
+          db.prepare('INSERT OR IGNORE INTO scenes (book_id, chapter_idx, n, start_char, look, created_by) VALUES (?,?,?,?,?,?)').bind(id, idx, k, at, look, user)));
+        list = await rows();
+      }
+      const next = list.find(r => !r.file_key);
+      if (!next) return json({ total: list.length, drawn: list.length, done: true });
+      if (!await spend(db, QUESTION_COST)) return json({ error: `The daily AI limit is used up. ${LATER}` }, 429);
+      const end = list.find(r => r.n === next.n + 1)?.start_char ?? text.length;
+      let image;
+      try { image = await drawFrame(env.AI, next.look, text.slice(next.start_char, end)); }
+      catch (e) { console.error(e); }
+      if (!image) return json({ error: `The AI could not draw this picture. Try again; if it keeps failing, today's free allowance may be used up. ${LATER}` }, 502);
+      const fileKey = `books/${id}/scenes/${idx}-${next.n}-${crypto.randomUUID()}.jpg`;
+      await env.FILES.put(fileKey, image, { httpMetadata: { contentType: 'image/jpeg' } });
+      await db.prepare('UPDATE scenes SET file_key = ? WHERE book_id = ? AND chapter_idx = ? AND n = ? AND file_key IS NULL').bind(fileKey, id, idx, next.n).run();
+      list = await rows();
+      if (list.find(r => r.n === next.n).file_key !== fileKey) await env.FILES.delete(fileKey); // someone else drew it first
+      const drawn = list.filter(r => r.file_key).length;
+      return json({ total: list.length, drawn, done: drawn === list.length }, 201);
     }
   }
 

@@ -74,7 +74,7 @@ async function open(name) {
   downloaded = new Set(saved.map(b => b.id)); stale = new Set();
   try {
     books = (await api('books?scope=' + name)).books;
-    for (const b of books) if (downloaded.has(b.id) && (await offline.check(user, b.id, { revision: b.revision, audio: b.audio_count, art: b.art_count, flows: b.flow_count }).catch(() => null))?.need.length) stale.add(b.id);
+    for (const b of books) if (downloaded.has(b.id) && (await offline.check(user, b.id, { revision: b.revision, audio: b.audio_count, art: b.art_count, scenes: b.scene_count, flows: b.flow_count }).catch(() => null))?.need.length) stale.add(b.id);
   }
   catch (e) {
     if (!e.offline) throw e;
@@ -337,7 +337,7 @@ async function loadBook(id) {
   const copy = clerk && await offline.book(user, id).catch(() => null);
   if (offline.outdated(copy, book)) { await offline.remove(user, id); downloaded.delete(id); say('The chapters were rebuilt. Download the book again to read it offline.'); }
   const waiting = outbox.pending();
-  book.done ||= []; book.art ||= []; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {}; book.flows ||= {}; book.reviews ||= {};
+  book.done ||= []; book.art ||= []; book.scenes ||= {}; book.notes ||= {}; book.lessons ||= {}; book.scores ||= {}; book.flows ||= {}; book.reviews ||= {};
   for (const [p, op] of Object.entries(waiting)) { // show changes that have not reached the server yet
     const [, bid, what, i] = p.split('/');
     if (bid !== id || !sameChapters(op.body, book)) continue;
@@ -753,40 +753,97 @@ async function followAudio() {
 }
 for (const event of ['timeupdate', 'seeked', 'play']) player.addEventListener(event, () => { followAudio().catch(() => {}); });
 
-// ---- Story artwork ----
-let artUrl;
+// ---- Story pictures: a slideshow that changes with the audio ----
+let artUrl, slides = null; // slides: { key, starts, urls } while a chapter has pictures
+const clearShow = () => { slides = null; if (artUrl) { artUrl.forEach(u => URL.revokeObjectURL(u)); artUrl = null; } };
+const noteArt = text => { $('#artnote').textContent = text; };
 async function drawArt() {
   const book = current, i = chapterIdx, here = () => current === book && chapterIdx === i;
-  if (artUrl) { URL.revokeObjectURL(artUrl); artUrl = null; }
-  const has = book.art.includes(i), story = book.kind === 'story' && book.chapters[i].title !== 'Front matter';
+  clearShow();
+  const info = book.scenes?.[i], pictures = info?.ready > 0, old = book.art.includes(i);
+  const story = book.kind === 'story' && book.chapters[i].title !== 'Front matter';
   $('#artimage').hidden = true; $('#artimage').removeAttribute('src');
-  $('#drawart').hidden = has || !clerk; $('#drawart').disabled = false;
-  $('#delart').hidden = !has || !clerk || !book.canDelete;
-  $('#art').hidden = !story || !has && !clerk;
-  $('#artnote').textContent = '';
-  if (!story || !has) return;
-  $('#artnote').textContent = 'Loading artwork…';
+  $('#drawart').hidden = !story || !clerk || (info && info.ready === info.total); $('#drawart').disabled = false;
+  $('#drawart').textContent = pictures ? 'Draw the rest of the pictures' : 'Draw pictures for this chapter';
+  $('#drawbook').hidden = !story || !clerk; $('#drawbook').disabled = false;
+  $('#delart').hidden = !(pictures || old) || !clerk || !book.canDelete;
+  $('#art').hidden = !story || !pictures && !old && !clerk;
+  noteArt('');
+  if (!story || !pictures && !old) return;
+  noteArt('Loading pictures…');
+  if (pictures) {
+    const list = await offline.sceneList(user, book.id, i).catch(() => null) || await api(`books/${book.id}/scenes/${i}`);
+    const ready = list.scenes.filter(s => s.ready), urls = [];
+    for (const s of ready) {
+      const blob = await offline.scene(user, book.id, i, s.n).catch(() => null) || await api(`books/${book.id}/scenes/${i}/${s.n}`, { blob: true });
+      if (!here()) { urls.forEach(u => URL.revokeObjectURL(u)); return; }
+      urls.push(URL.createObjectURL(blob));
+    }
+    artUrl = urls; slides = { key: `${book.id}:${i}`, chars: list.chars || book.chapters[i].char_count, starts: ready.map(s => s.start), urls, at: -1 };
+    noteArt(`AI pictures, ${ready.length} for this chapter. They change as the chapter is read, are decoration, and may not match the story.`);
+    followPicture(true);
+    return;
+  }
   const blob = await offline.art(user, book.id, i).catch(() => null) || await api(`books/${book.id}/art/${i}`, { blob: true });
   if (!here()) return;
-  artUrl = URL.createObjectURL(blob); $('#artimage').src = artUrl; $('#artimage').hidden = false;
-  $('#artnote').textContent = 'AI artwork. It is decoration, not part of the book, and may not match the story.';
+  artUrl = [URL.createObjectURL(blob)]; $('#artimage').src = artUrl[0]; $('#artimage').hidden = false;
+  noteArt('AI artwork. It is decoration, not part of the book, and may not match the story.');
+}
+/** Shows the picture for the part of the chapter being read, worked out from how far the audio has played. */
+function followPicture(first) {
+  if (!slides || slides.key !== `${current.id}:${chapterIdx}`) return;
+  const share = audioUrl && player.duration ? player.currentTime / player.duration : 0, at = share * slides.chars;
+  let k = 0;
+  while (k + 1 < slides.starts.length && slides.starts[k + 1] <= at) k++;
+  if (k === slides.at) return;
+  const image = $('#artimage'), put = () => { slides.at = k; image.src = slides.urls[k]; image.hidden = false; image.classList.remove('swap'); };
+  if (first || image.hidden) return put();
+  image.classList.add('swap'); setTimeout(() => { if (slides && slides.urls[k]) put(); }, 350);
+}
+for (const event of ['timeupdate', 'seeked', 'play']) player.addEventListener(event, () => followPicture());
+/** Draws every missing picture for one chapter, one at a time, so the progress can be shown. */
+async function drawScenes(book, i, label = '') {
+  const here = () => current === book && chapterIdx === i;
+  let step;
+  do {
+    step = await api(`books/${book.id}/scenes/${i}`, { method: 'POST' });
+    book.scenes ||= {}; book.scenes[i] = { total: step.total, ready: step.drawn };
+    if (current === book) noteArt(`${label}Drew ${step.drawn} of ${step.total} pictures. This takes a few seconds each.`);
+  } while (!step.done);
+  if (here()) await drawArt();
+  if (current === book) await drawDownload();
 }
 $('#drawart').onclick = async () => {
-  const book = current, i = chapterIdx, here = () => current === book && chapterIdx === i;
-  $('#drawart').disabled = true; $('#artnote').textContent = 'Drawing. This takes a few seconds.';
+  const book = current, i = chapterIdx;
+  $('#drawart').disabled = $('#drawbook').disabled = true; noteArt('Planning the pictures…');
+  try { await drawScenes(book, i); }
+  catch (e) { if (current === book) { noteArt(e.message); $('#drawart').disabled = $('#drawbook').disabled = false; } }
+};
+$('#drawbook').onclick = async () => {
+  const book = current;
+  if (!confirm('Draw pictures for every chapter? The free daily AI allowance is limited, so a long book can take a few days. Drawing stops when the allowance runs out and can be continued tomorrow.')) return;
+  $('#drawart').disabled = $('#drawbook').disabled = true;
   try {
-    await api(`books/${book.id}/art/${i}`, { method: 'POST' });
-    book.art.push(i);
-    if (here()) { await drawArt(); await drawDownload(); }
-  } catch (e) { if (here()) { $('#artnote').textContent = e.message; $('#drawart').disabled = false; } }
+    for (const [i, c] of book.chapters.entries()) {
+      const info = book.scenes?.[i];
+      if (c.title === 'Front matter' || (info && info.ready === info.total)) continue;
+      const label = `Chapter ${i + 1} of ${book.chapters.length}. `;
+      const step = async () => { let r; do { r = await api(`books/${book.id}/scenes/${i}`, { method: 'POST' }); (book.scenes ||= {})[i] = { total: r.total, ready: r.drawn }; if (current === book) noteArt(`${label}Drew ${r.drawn} of ${r.total} pictures.`); } while (!r.done); };
+      await step();
+    }
+    if (current === book) { noteArt('All the pictures are drawn.'); await drawArt(); await drawDownload(); }
+  } catch (e) { if (current === book) { noteArt(`${e.message} Pictures drawn so far are saved. Press the button again to continue.`); await drawArt().catch(() => {}); noteArt(`${e.message} Pictures drawn so far are saved. Press the button again to continue.`); } }
 };
 $('#delart').onclick = run(async () => {
-  if (!confirm('Remove this artwork for everyone?')) return;
+  if (!confirm('Remove the pictures for this chapter for everyone?')) return;
   const book = current, i = chapterIdx;
-  await api(`books/${book.id}/art/${i}`, { method: 'DELETE' });
-  await offline.dropArt(user, book.id, i);
-  book.art = book.art.filter(n => n !== i);
-  await offline.keepState(user, book.id, { art: book.art });
+  if (book.scenes?.[i]) { await api(`books/${book.id}/scenes/${i}`, { method: 'DELETE' }); await offline.dropScenes(user, book.id, i); delete book.scenes[i]; await offline.keepState(user, book.id, { scenes: book.scenes }); }
+  if (book.art.includes(i)) {
+    await api(`books/${book.id}/art/${i}`, { method: 'DELETE' });
+    await offline.dropArt(user, book.id, i);
+    book.art = book.art.filter(n => n !== i);
+    await offline.keepState(user, book.id, { art: book.art });
+  }
   if (current === book) { await drawDownload(); if (chapterIdx === i) await drawArt(); }
 });
 $('#newtype').onchange = run(async () => {
@@ -1138,7 +1195,7 @@ async function drawDownload() {
   $('#download').textContent = 'Download for offline'; $('#download').classList.remove('primary');
   $('#offlinecheck').textContent = '';
   if (!have) return;
-  const latest = clerk && { revision: book.revision, audio: book.chapters.filter(c => c.audio).length, art: book.art.length, flows: Object.keys(book.flows || {}).length };
+  const latest = clerk && { revision: book.revision, audio: book.chapters.filter(c => c.audio).length, art: book.art.length, scenes: Object.values(book.scenes || {}).reduce((n, c) => n + c.ready, 0), flows: Object.keys(book.flows || {}).length };
   const result = await offline.check(user, book.id, latest).catch(() => null);
   if (current !== book || !result) return;
   if (!await viewerSaved().catch(() => false)) result.need.push('the page viewer');
@@ -1152,7 +1209,7 @@ async function download(id, title, onProgress = () => {}) {
   await warmViewer().catch(() => {});
   try {
     await offline.save(user, id, {
-      pdf: () => api(`books/${id}/pdf`, { blob: true }), art: i => api(`books/${id}/art/${i}`, { blob: true }),
+      pdf: () => api(`books/${id}/pdf`, { blob: true }), art: i => api(`books/${id}/art/${i}`, { blob: true }), sceneList: i => api(`books/${id}/scenes/${i}`), scene: (i, n) => api(`books/${id}/scenes/${i}/${n}`, { blob: true }),
       book: () => api('books/' + id), chapter: i => api(`books/${id}/chapters/${i}`), audio: i => api(`books/${id}/chapters/${i}/audio`, { blob: true }),
     }, onProgress);
   } catch (e) {
@@ -1168,7 +1225,7 @@ $('#download').onclick = run(async () => {
     if (current.id === id) {
       const latest = await offline.book(user, id);
       if (offline.outdated(current, latest)) await read(id);
-      else Object.assign(current, { chapters: latest.chapters, art: latest.art || [] });
+      else Object.assign(current, { chapters: latest.chapters, art: latest.art || [], scenes: latest.scenes || {} });
     }
   } finally { button.disabled = false; await drawDownload(); }
 });

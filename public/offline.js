@@ -7,6 +7,10 @@ export const audio = (user, id, i) => store.get('offline', `${base(user, id)}au|
 export const pdf = (user, id) => store.get('offline', `${base(user, id)}pdf`);
 export const art = (user, id, i) => store.get('offline', `${base(user, id)}art|${i}`);
 export const dropArt = (user, id, i) => store.drop('offline', `${base(user, id)}art|${i}`);
+/** The slideshow of a chapter: where each scene begins, and its pictures. */
+export const sceneList = (user, id, i) => store.get('offline', `${base(user, id)}sl|${i}`);
+export const scene = (user, id, i, n) => store.get('offline', `${base(user, id)}sc|${i}|${n}`);
+export const dropScenes = async (user, id, i) => { for (const k of await store.list('offline', `${base(user, id)}sc|${i}|`)) await store.drop('offline', k); await store.drop('offline', `${base(user, id)}sl|${i}`); };
 export const remove = (user, id) => store.drop('offline', base(user, id));
 export const clearAll = () => store.clear('offline');
 export const dropAudio = (user, id, i) => store.drop('offline', `${base(user, id)}au|${i}`);
@@ -27,6 +31,8 @@ export async function check(user, id, latest) {
   if (text < all.length) need.push('chapter text');
   if (audio < heard.length || latest?.audio > heard.length) need.push('new audio');
   if (count(drawn, 'art|') < drawn.length || latest?.art > drawn.length) need.push('new artwork');
+  const pictures = Object.values(meta.scenes || {}).reduce((sum, c) => sum + c.ready, 0);
+  if ([...keys].filter(k => k.startsWith('sc|')).length < pictures || latest?.scenes > pictures) need.push('new pictures');
   if (latest?.flows > Object.keys(meta.flows || {}).length) need.push('new flowcharts');
   if (!keys.has('pdf')) need.push('the book pages');
   return { need, chapters: text, audio, pages: !!await pdf(user, id) };
@@ -55,6 +61,12 @@ export async function save(user, id, fetchers, onProgress) {
     else if (!await audio(user, id, c.idx)) await store.put('offline', `${at}au|${c.idx}`, await fetchers.audio(c.idx));
     if (meta.art?.includes(c.idx)) await store.put('offline', `${at}art|${c.idx}`, await fetchers.art(c.idx));
     else await dropArt(user, id, c.idx);
+    const shown = meta.scenes?.[c.idx];
+    if (shown?.ready && fetchers.sceneList) {
+      const list = await fetchers.sceneList(c.idx);
+      await store.put('offline', `${at}sl|${c.idx}`, list);
+      for (const s of list.scenes) if (s.ready && !await scene(user, id, c.idx, s.n)) await store.put('offline', `${at}sc|${c.idx}|${s.n}`, await fetchers.scene(c.idx, s.n));
+    } else await dropScenes(user, id, c.idx);
     onProgress((n + 1) / meta.chapters.length);
   }
   await store.put('offline', base(user, id) + 'meta', meta);

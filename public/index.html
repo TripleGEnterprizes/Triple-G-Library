@@ -103,10 +103,11 @@
           <button type="submit" class="btn primary" id="askbtn">Ask</button></form>
         <p class="note" id="askmsg" role="status"></p><div id="answers"></div>
         <p class="note">Answers are written by AI from passages in this book. Check them against the sources. Needs a connection.</p></details>
-      <figure class="card" id="art" hidden><img id="artimage" alt="AI artwork for this chapter" hidden>
+      <figure class="card" id="art" hidden><img id="artimage" alt="AI picture for this part of the chapter" hidden>
         <figcaption class="note" id="artnote" role="status"></figcaption>
-        <button type="button" class="btn primary" id="drawart" hidden>Draw artwork for this chapter</button>
-        <button type="button" class="btn link danger" id="delart" hidden>Remove artwork</button></figure>
+        <button type="button" class="btn primary" id="drawart" hidden>Draw pictures for this chapter</button>
+        <button type="button" class="btn" id="drawbook" hidden>Draw pictures for the whole book</button>
+        <button type="button" class="btn link danger" id="delart" hidden>Remove pictures</button></figure>
       <label id="sidepick" hidden>Side notes <select id="sidemode"><option value="off">Off</option><option value="end">End of chapter</option></select></label>
       <div class="actions" id="readmode" role="group" aria-label="Read as"><button type="button" class="btn" id="astext">Read as text</button><button type="button" class="btn" id="aspages">Read book pages</button></div>
       <section class="card" id="pages" hidden aria-label="Book pages">

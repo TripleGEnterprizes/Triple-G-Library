@@ -92,7 +92,9 @@ textarea { width: 100%; background: var(--paper); border: 1px solid var(--line);
 #pagecanvas { display: block; width: 100%; height: auto; }
 #pagebox.zoomed #pagecanvas { width: 250%; max-width: none; }
 #art { margin-inline: 0; }
-#artimage { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto 8px; border-radius: 10px; }
+#artimage { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto 8px; border-radius: 10px; transition: opacity .35s; }
+#artimage.swap { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { #artimage { transition: none; } }
 #manage { margin-top: 16px; }
 #manage label { margin-top: 10px; }
 
